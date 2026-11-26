@@ -21,7 +21,7 @@ desktop + `serve` + `mcp` in one exe.
 - [ ] **Multi-currency** — `primary_currency` totals only accounts in the main
       currency; the rest drop out of the overall P&L. Needs a manual rate or
       conversion. `S–M`
-- [ ] **Edit manual trades** — they can be created and deleted, but not
+- [x] **Edit manual trades** — they can be created and deleted, but not
       corrected. `S`
 
 ## 2. Missing analytics (P1)

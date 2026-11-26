@@ -30,7 +30,8 @@ use crate::model::{AIReport, Account, Screenshot, Trade, TRADE_SELECT};
 use crate::reports::{list_reports, report_dict};
 use crate::settings::{get_all_settings, update_settings};
 use crate::trades::{
-    get_tz, load_rows, log_manual_trade, query_trades, trade_to_dict, ManualTrade, TradeFilter,
+    get_tz, load_rows, log_manual_trade, query_trades, trade_to_dict, update_manual_trade, ManualTrade,
+    TradeFilter,
 };
 use crate::util::{iso_utc, today};
 
@@ -412,22 +413,26 @@ fn opt_f64(body: &Map<String, Value>, key: &str) -> Option<f64> {
     }
 }
 
+fn manual_input(body: &Map<String, Value>) -> Result<ManualTrade, ApiError> {
+    Ok(ManualTrade {
+        symbol: required_str(body, "symbol")?,
+        direction: required_str(body, "direction")?,
+        entry_price: opt_f64(body, "entry_price")
+            .ok_or_else(|| ApiError::unprocessable("entry_price is required"))?,
+        exit_price: opt_f64(body, "exit_price"),
+        volume: opt_f64(body, "volume"),
+        open_time: body.get("open_time").and_then(|v| v.as_str()).map(|s| s.to_string()),
+        close_time: body.get("close_time").and_then(|v| v.as_str()).map(|s| s.to_string()),
+        stop_loss: opt_f64(body, "stop_loss"),
+        take_profit: opt_f64(body, "take_profit"),
+        pnl: opt_f64(body, "pnl"),
+        commission: opt_f64(body, "commission").unwrap_or(0.0),
+    })
+}
+
 async fn create_trade(State(state): State<AppState>, Json(body): Json<Map<String, Value>>) -> ApiResult {
     let value = with_conn(&state, move |conn| {
-        let input = ManualTrade {
-            symbol: required_str(&body, "symbol")?,
-            direction: required_str(&body, "direction")?,
-            entry_price: opt_f64(&body, "entry_price")
-                .ok_or_else(|| ApiError::unprocessable("entry_price is required"))?,
-            exit_price: opt_f64(&body, "exit_price"),
-            volume: opt_f64(&body, "volume"),
-            open_time: body.get("open_time").and_then(|v| v.as_str()).map(|s| s.to_string()),
-            close_time: body.get("close_time").and_then(|v| v.as_str()).map(|s| s.to_string()),
-            stop_loss: opt_f64(&body, "stop_loss"),
-            take_profit: opt_f64(&body, "take_profit"),
-            pnl: opt_f64(&body, "pnl"),
-            commission: opt_f64(&body, "commission").unwrap_or(0.0),
-        };
+        let input = manual_input(&body)?;
         let (trade, warnings) = log_manual_trade(conn, &input).map_err(ApiError::unprocessable)?;
         let mut journal = Map::new();
         for key in ["setup", "notes"] {
@@ -438,6 +443,25 @@ async fn create_trade(State(state): State<AppState>, Json(body): Json<Map<String
         }
         update_journal(conn, trade.id, &journal).map_err(ApiError::unprocessable)?;
         let trade = get_trade(conn, trade.id)?;
+        let tz = get_tz(conn);
+        Ok(json!({
+            "trade": trade_to_dict(conn, &trade, tz, false).map_err(ApiError::internal)?,
+            "warnings": warnings,
+        }))
+    })
+    .await?;
+    Ok(Json(value))
+}
+
+async fn update_trade(
+    State(state): State<AppState>,
+    UrlPath(trade_id): UrlPath<i64>,
+    Json(body): Json<Map<String, Value>>,
+) -> ApiResult {
+    let value = with_conn(&state, move |conn| {
+        let input = manual_input(&body)?;
+        let (trade, warnings) =
+            update_manual_trade(conn, trade_id, &input).map_err(ApiError::unprocessable)?;
         let tz = get_tz(conn);
         Ok(json!({
             "trade": trade_to_dict(conn, &trade, tz, false).map_err(ApiError::internal)?,
@@ -965,7 +989,7 @@ fn api_routes() -> Router<AppState> {
         .route("/timezones", get(timezones))
         .route("/mcp-config", get(mcp_config))
         .route("/trades", get(list_trades).post(create_trade))
-        .route("/trades/{trade_id}", get(get_trade_detail).delete(delete_trade))
+        .route("/trades/{trade_id}", get(get_trade_detail).patch(update_trade).delete(delete_trade))
         .route("/trades/{trade_id}/journal", patch(patch_journal))
         .route("/trades/{trade_id}/screenshots", post(upload_screenshot))
         .route("/screenshots/{shot_id}", delete(delete_screenshot_route))

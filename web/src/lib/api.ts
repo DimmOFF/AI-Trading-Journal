@@ -72,6 +72,8 @@ export const api = {
   createTrade: (body: Record<string, unknown>) =>
     request<{ trade: Trade; warnings: string[] }>('POST', '/trades', body),
   deleteTrade: (id: number) => request<{ deleted: number }>('DELETE', `/trades/${id}`),
+  updateTrade: (id: number, body: Record<string, unknown>) =>
+    request<{ trade: Trade; warnings: string[] }>('PATCH', `/trades/${id}`, body),
   uploadScreenshot: (id: number, file: File, caption?: string) => {
     const fd = new FormData()
     fd.append('file', file)

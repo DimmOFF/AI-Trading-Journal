@@ -340,7 +340,22 @@ pub struct ManualTrade {
     pub commission: f64,
 }
 
-pub fn log_manual_trade(conn: &Connection, input: &ManualTrade) -> Result<(Trade, Vec<String>), String> {
+/// Derived values shared by logging and correcting a manual trade.
+struct ManualFields {
+    instrument: String,
+    side: &'static str,
+    opened_at: DateTime<Utc>,
+    closed_at: Option<DateTime<Utc>>,
+    pnl: Option<f64>,
+    net: f64,
+    points: Option<f64>,
+    r_multiple: Option<f64>,
+    holding_seconds: Option<i64>,
+    session: Option<String>,
+    warnings: Vec<String>,
+}
+
+fn manual_fields(conn: &Connection, input: &ManualTrade) -> Result<ManualFields, String> {
     let tz = get_tz(conn);
     let mut warnings: Vec<String> = Vec::new();
     let side = normalise_direction(&input.direction)?;
@@ -434,13 +449,32 @@ pub fn log_manual_trade(conn: &Connection, input: &ManualTrade) -> Result<(Trade
         ));
     }
 
-    let net = round_n(pnl.unwrap_or(0.0) + input.commission, 2);
+    let holding_seconds = if closed_at.is_some() && duration_known {
+        closed_at.map(|d| (d - opened_at).num_seconds())
+    } else {
+        None
+    };
+    let session = session_for_hour(opened_at.hour(), &get_setting(conn, "sessions"));
+    Ok(ManualFields {
+        instrument,
+        side,
+        opened_at,
+        closed_at,
+        pnl,
+        net: round_n(pnl.unwrap_or(0.0) + input.commission, 2),
+        points,
+        r_multiple: r_mult,
+        holding_seconds,
+        session,
+        warnings,
+    })
+}
+
+pub fn log_manual_trade(conn: &Connection, input: &ManualTrade) -> Result<(Trade, Vec<String>), String> {
+    let f = manual_fields(conn, input)?;
+    let closed = f.closed_at.is_some();
     let account_id = crate::db::manual_account(conn).map_err(|e| e.to_string())?;
-    let session = session_for_hour(
-        opened_at.hour(),
-        &get_setting(conn, "sessions"),
-    );
-    let created = db_dt(&current);
+    let created = db_dt(&now());
     conn.execute(
         "INSERT INTO trades (account_id, source, position_id, leg, symbol, instrument, direction, status, volume,
             open_time, close_time, entry_price, exit_price, initial_sl, initial_tp, final_sl, final_tp,
@@ -451,12 +485,12 @@ pub fn log_manual_trade(conn: &Connection, input: &ManualTrade) -> Result<(Trade
         rusqlite::params![
             account_id,
             input.symbol.to_uppercase(),
-            instrument,
-            side,
+            f.instrument,
+            f.side,
             if closed { "closed" } else { "open" },
             input.volume.unwrap_or(0.0),
-            db_dt(&opened_at),
-            closed_at.map(|d| db_dt(&d)),
+            db_dt(&f.opened_at),
+            f.closed_at.map(|d| db_dt(&d)),
             input.entry_price,
             input.exit_price,
             input.stop_loss,
@@ -464,16 +498,12 @@ pub fn log_manual_trade(conn: &Connection, input: &ManualTrade) -> Result<(Trade
             if input.stop_loss.filter(|s| *s != 0.0).is_some() { Some("entry") } else { None },
             if closed { Some("manual") } else { None },
             input.commission,
-            round_n(pnl.unwrap_or(0.0), 2),
-            net,
-            r_mult,
-            points,
-            if closed_at.is_some() && duration_known {
-                closed_at.map(|d| (d - opened_at).num_seconds())
-            } else {
-                None
-            },
-            session,
+            round_n(f.pnl.unwrap_or(0.0), 2),
+            f.net,
+            f.r_multiple,
+            f.points,
+            f.holding_seconds,
+            f.session,
             created,
         ],
     )
@@ -482,5 +512,121 @@ pub fn log_manual_trade(conn: &Connection, input: &ManualTrade) -> Result<(Trade
     let trade = conn
         .query_row(&format!("{TRADE_SELECT} WHERE t.id = ?1"), [id], crate::model::trade_from_row)
         .map_err(|e| e.to_string())?;
-    Ok((trade, warnings))
+    Ok((trade, f.warnings))
+}
+
+/// Correct a manually logged trade; MT5 rows mirror the account and stay read-only.
+pub fn update_manual_trade(
+    conn: &Connection,
+    id: i64,
+    input: &ManualTrade,
+) -> Result<(Trade, Vec<String>), String> {
+    let source: Option<String> = conn
+        .query_row("SELECT source FROM trades WHERE id = ?1", [id], |r| r.get(0))
+        .optional()
+        .map_err(|e| e.to_string())?;
+    match source.as_deref() {
+        None => return Err("Trade not found".into()),
+        Some("manual") => {}
+        Some(_) => {
+            return Err("MT5 trades mirror your account history and can't be edited.".into());
+        }
+    }
+    let f = manual_fields(conn, input)?;
+    let closed = f.closed_at.is_some();
+    conn.execute(
+        "UPDATE trades SET symbol = ?2, instrument = ?3, direction = ?4, status = ?5, volume = ?6,
+            open_time = ?7, close_time = ?8, entry_price = ?9, exit_price = ?10, initial_sl = ?11,
+            initial_tp = ?12, final_sl = ?11, final_tp = ?12, risk_sl = ?11, sl_source = ?13,
+            close_reason = ?14, commission = ?15, gross_pnl = ?16, net_pnl = ?17, r_multiple = ?18,
+            points = ?19, holding_seconds = ?20, session = ?21, updated_at = ?22
+         WHERE id = ?1",
+        rusqlite::params![
+            id,
+            input.symbol.to_uppercase(),
+            f.instrument,
+            f.side,
+            if closed { "closed" } else { "open" },
+            input.volume.unwrap_or(0.0),
+            db_dt(&f.opened_at),
+            f.closed_at.map(|d| db_dt(&d)),
+            input.entry_price,
+            input.exit_price,
+            input.stop_loss,
+            input.take_profit,
+            if input.stop_loss.filter(|s| *s != 0.0).is_some() { Some("entry") } else { None },
+            if closed { Some("manual") } else { None },
+            input.commission,
+            round_n(f.pnl.unwrap_or(0.0), 2),
+            f.net,
+            f.r_multiple,
+            f.points,
+            f.holding_seconds,
+            f.session,
+            db_dt(&now()),
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    let trade = conn
+        .query_row(&format!("{TRADE_SELECT} WHERE t.id = ?1"), [id], crate::model::trade_from_row)
+        .map_err(|e| e.to_string())?;
+    Ok((trade, f.warnings))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn conn() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        conn
+    }
+
+    fn input(pnl: f64) -> ManualTrade {
+        ManualTrade {
+            symbol: "EURUSD".into(),
+            direction: "long".into(),
+            entry_price: 100.0,
+            exit_price: Some(110.0),
+            volume: Some(1.0),
+            open_time: Some("2026-01-05T10:00:00".into()),
+            close_time: Some("2026-01-05T12:00:00".into()),
+            stop_loss: Some(95.0),
+            take_profit: None,
+            pnl: Some(pnl),
+            commission: -1.0,
+        }
+    }
+
+    #[test]
+    fn editing_a_manual_trade_recomputes_its_result() {
+        let conn = conn();
+        let (trade, _) = log_manual_trade(&conn, &input(100.0)).unwrap();
+        assert_eq!(trade.net_pnl, 99.0);
+
+        let (updated, _) = update_manual_trade(&conn, trade.id, &input(-40.0)).unwrap();
+        assert_eq!(updated.gross_pnl, -40.0);
+        assert_eq!(updated.net_pnl, -41.0);
+        assert_eq!(updated.r_multiple, Some(2.0));
+        assert_eq!(updated.holding_seconds, Some(7200));
+        assert_eq!(updated.status, "closed");
+    }
+
+    #[test]
+    fn mt5_trades_stay_read_only() {
+        let conn = conn();
+        let account = crate::db::manual_account(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO trades (account_id, source, leg, symbol, instrument, direction, status, volume,
+                open_time, entry_price, commission, swap, gross_pnl, net_pnl, created_at, updated_at)
+             VALUES (?1, 'mt5', 0, 'EURUSD', 'EURUSD', 'long', 'closed', 1, '2026-01-05 10:00:00', 1, 0, 0, 0, 0,
+                '2026-01-05 10:00:00', '2026-01-05 10:00:00')",
+            [account],
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+        let err = update_manual_trade(&conn, id, &input(5.0)).unwrap_err();
+        assert!(err.contains("can't be edited"), "{err}");
+    }
 }

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import clsx from 'clsx'
-import { ArrowLeft, ImagePlus, Sparkles, Star, Trash2 } from 'lucide-react'
+import { ArrowLeft, ImagePlus, Pencil, Sparkles, Star, Trash2 } from 'lucide-react'
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type ReactNode } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ExcursionBar } from '../components/charts'
@@ -31,6 +31,7 @@ function Metric({ label, value, className }: { label: string; value: ReactNode; 
 function TradeView({ trade: t }: { trade: TradeDetail }) {
   const navigate = useNavigate()
   const qc = useQueryClient()
+  const [editing, setEditing] = useState(false)
   const net = t.status === 'open' ? t.floating_pnl : t.net_pnl
   const del = useMutation({
     mutationFn: () => api.deleteTrade(t.id),
@@ -178,13 +179,102 @@ function TradeView({ trade: t }: { trade: TradeDetail }) {
             )}
           </Card>
           {t.source === 'manual' && (
-            <Button variant="danger" onClick={() => confirm('Delete this manually logged trade?') && del.mutate()}>
-              <Trash2 size={14} /> Delete trade
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button onClick={() => setEditing(true)}>
+                <Pencil size={14} /> Edit trade
+              </Button>
+              <Button variant="danger" onClick={() => confirm('Delete this manually logged trade?') && del.mutate()}>
+                <Trash2 size={14} /> Delete trade
+              </Button>
+            </div>
           )}
         </div>
       </div>
+      {editing && <EditTradeModal trade={t} onClose={() => setEditing(false)} />}
     </>
+  )
+}
+
+function EditTradeModal({ trade, onClose }: { trade: TradeDetail; onClose: () => void }) {
+  const qc = useQueryClient()
+  const local = (iso: string | null) => (iso ? iso.slice(0, 19) : '')
+  const [form, setForm] = useState<Record<string, string>>({
+    symbol: trade.symbol,
+    direction: trade.direction,
+    entry_price: String(trade.entry_price),
+    exit_price: trade.exit_price === null ? '' : String(trade.exit_price),
+    volume: String(trade.volume),
+    open_time: local(trade.open_time),
+    close_time: local(trade.close_time),
+    stop_loss: trade.initial_sl === null ? '' : String(trade.initial_sl),
+    take_profit: trade.initial_tp === null ? '' : String(trade.initial_tp),
+    pnl: String(trade.gross_pnl),
+    commission: String(trade.commission),
+  })
+  const num = (k: string) => (form[k] ? Number(form[k]) : null)
+  const save = useMutation({
+    mutationFn: () =>
+      api.updateTrade(trade.id, {
+        symbol: form.symbol,
+        direction: form.direction,
+        entry_price: Number(form.entry_price),
+        exit_price: num('exit_price'),
+        volume: num('volume'),
+        stop_loss: num('stop_loss'),
+        take_profit: num('take_profit'),
+        pnl: num('pnl'),
+        commission: num('commission') ?? 0,
+        open_time: form.open_time || null,
+        close_time: form.close_time || null,
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries()
+      onClose()
+    },
+  })
+  const input = (k: string, label: string, type = 'number') => (
+    <Field label={label}>
+      <input className={inputCls} type={type} step="any" value={form[k] ?? ''} onChange={(e) => setForm({ ...form, [k]: e.target.value })} />
+    </Field>
+  )
+  return (
+    <Modal open onClose={onClose} title="Edit manual trade">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          save.mutate()
+        }}
+        className="space-y-3"
+      >
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {input('symbol', 'Instrument', 'text')}
+          <Field label="Side">
+            <select className={inputCls} value={form.direction} onChange={(e) => setForm({ ...form, direction: e.target.value })}>
+              <option value="long">Long</option>
+              <option value="short">Short</option>
+            </select>
+          </Field>
+          {input('volume', 'Lots')}
+          {input('pnl', 'P&L (money)')}
+          {input('entry_price', 'Entry')}
+          {input('exit_price', 'Exit')}
+          {input('stop_loss', 'Stop-loss')}
+          {input('take_profit', 'Take-profit')}
+          <div className="col-span-2">{input('open_time', 'Opened', 'datetime-local')}</div>
+          <div className="col-span-2">{input('close_time', 'Closed', 'datetime-local')}</div>
+        </div>
+        {input('commission', 'Commission')}
+        {save.error && <ErrorBox error={save.error} />}
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" variant="primary" disabled={save.isPending}>
+            Save
+          </Button>
+        </div>
+      </form>
+    </Modal>
   )
 }
 
