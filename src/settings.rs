@@ -23,6 +23,7 @@ pub fn defaults() -> Map<String, Value> {
     m.insert("sessions".into(), default_sessions());
     m.insert("revenge_minutes".into(), json!(30));
     m.insert("max_trades_per_day".into(), json!(6));
+    m.insert("max_daily_loss_pct".into(), json!(0));
     m.insert("early_exit_capture".into(), json!(0.4));
     m.insert("trading_rules".into(), json!(""));
     m.insert("broker_time_mode".into(), json!("auto"));
@@ -44,7 +45,7 @@ pub fn get_setting(conn: &Connection, key: &str) -> Value {
 
 pub fn get_all_settings(conn: &Connection) -> Value {
     let mut values = defaults();
-    if let Ok(mut stmt) = conn.prepare("SELECT key, value FROM settings") {
+    if let Ok(mut stmt) = conn.prepare("SELECT key, CAST(value AS TEXT) FROM settings") {
         if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
             for row in rows.flatten() {
                 if let Ok(value) = serde_json::from_str::<Value>(&row.1) {
@@ -95,4 +96,22 @@ pub fn session_for_hour(hour_utc: u32, sessions: &Value) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numeric_settings_survive_the_json_column() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        let mut changes = Map::new();
+        changes.insert("max_daily_loss_pct".into(), json!(2.5));
+        changes.insert("max_trades_per_day".into(), json!(3));
+        update_settings(&conn, &changes).unwrap();
+        let all = get_all_settings(&conn);
+        assert_eq!(all["max_daily_loss_pct"], 2.5);
+        assert_eq!(all["max_trades_per_day"], 3);
+    }
 }
