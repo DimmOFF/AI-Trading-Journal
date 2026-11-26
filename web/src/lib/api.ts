@@ -62,6 +62,7 @@ export const api = {
   patchAccount: (id: number, body: Record<string, unknown>) => request<{ updated: number }>('PATCH', `/accounts/${id}`, body),
   deleteAccount: (id: number) => request<{ deleted: number }>('DELETE', `/accounts/${id}`),
   sync: (force = false) => request<SyncResult>('POST', '/sync', undefined, { force }),
+  backup: () => request<{ file: string }>('POST', '/backup'),
   installEa: () =>
     request<{ installed: { terminal: string; file: string; compile: string | null }[] }>('POST', '/ea/install'),
   dashboard: (p: Params) => get<Dashboard>('/dashboard', p),

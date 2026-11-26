@@ -13,7 +13,7 @@ desktop + `serve` + `mcp` in one exe.
 
 - [ ] **Trade and report export** — CSV (and PDF later). Today the data is locked
       in `journal.db` with no way out. `S`
-- [ ] **Automatic DB backup** — `VACUUM INTO` on startup + 7-day rotation, plus a
+- [x] **Automatic DB backup** — `VACUUM INTO` on startup + 7-day rotation, plus a
       "save a copy" button in Settings. `S`
 - [ ] **CSV import from other brokers** — MT4 HTML, cTrader, IBKR, Binance/Bybit.
       Even a simple import with column mapping removes the single-broker

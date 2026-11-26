@@ -3,11 +3,12 @@
 //! The schema is the same one the Python/SQLAlchemy version creates, so both
 //! binaries can read the same `journal.db`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use chrono::Local;
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::config::Config;
@@ -120,6 +121,65 @@ pub fn init(cfg: &Config) -> Result<()> {
         conn.execute("INSERT INTO alembic_version (version_num) VALUES ('0002')", [])?;
     }
     seed_defaults(&conn)?;
+    // A failed backup must not stop the app: the journal is still usable.
+    if let Err(err) = backup_daily(&conn, cfg) {
+        tracing::warn!("database backup failed: {err:#}");
+    }
+    Ok(())
+}
+
+const BACKUPS_KEPT: usize = 7;
+
+/// One `VACUUM INTO` backup per day, pruned to the last seven.
+fn backup_daily(conn: &Conn, cfg: &Config) -> Result<()> {
+    let dir = cfg.data_dir.join("backups");
+    std::fs::create_dir_all(&dir)?;
+    let name = format!("journal-{}.db", Local::now().format("%Y-%m-%d"));
+    if dir.join(&name).exists() {
+        return Ok(());
+    }
+    backup_into(conn, &dir, &name)?;
+    prune_backups(&dir, BACKUPS_KEPT)?;
+    Ok(())
+}
+
+/// "Save a copy" from Settings: always writes a new file, whatever the date.
+pub fn backup_now(cfg: &Config) -> Result<PathBuf> {
+    let conn = open(cfg)?;
+    let dir = cfg.data_dir.join("backups");
+    std::fs::create_dir_all(&dir)?;
+    let name = format!("journal-{}.db", Local::now().format("%Y-%m-%d-%H%M%S"));
+    let path = backup_into(&conn, &dir, &name)?;
+    prune_backups(&dir, BACKUPS_KEPT)?;
+    Ok(path)
+}
+
+fn backup_into(conn: &Conn, dir: &Path, name: &str) -> Result<PathBuf> {
+    let target = dir.join(name);
+    // VACUUM INTO refuses an existing file; the temp name keeps a half-written
+    // backup from ever looking complete.
+    let tmp = dir.join("journal.tmp");
+    let _ = std::fs::remove_file(&tmp);
+    conn.execute("VACUUM INTO ?1", [tmp.to_string_lossy().as_ref()])
+        .with_context(|| format!("writing backup to {}", tmp.display()))?;
+    std::fs::rename(&tmp, &target)?;
+    Ok(target)
+}
+
+fn prune_backups(dir: &Path, keep: usize) -> Result<()> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("journal-") && name.ends_with(".db"))
+        })
+        .collect();
+    files.sort();
+    for old in files.iter().rev().skip(keep) {
+        let _ = std::fs::remove_file(old);
+    }
     Ok(())
 }
 
@@ -253,6 +313,41 @@ mod tests {
         let conn = open(&cfg).unwrap();
         assert_eq!(journal_mode(&conn), "delete");
         drop(conn);
+        std::fs::remove_dir_all(&cfg.data_dir).ok();
+    }
+
+    #[test]
+    fn backup_on_startup_writes_a_readable_copy_and_prunes() {
+        let cfg = temp_cfg("backup");
+        init(&cfg).unwrap();
+        let dir = cfg.data_dir.join("backups");
+        let files: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .collect();
+        assert_eq!(files.len(), 1, "one backup per day");
+
+        let conn = Connection::open(&files[0]).unwrap();
+        let tags: i64 = conn
+            .query_row("SELECT COUNT(*) FROM tags", [], |row| row.get(0))
+            .unwrap();
+        assert!(tags > 0, "the backup is a complete database");
+
+        for name in ["journal-2000-01-01.db", "journal-2000-01-02.db"] {
+            backup_into(&conn, &dir, name).unwrap();
+        }
+        prune_backups(&dir, 2).unwrap();
+        let mut left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.starts_with("journal-"))
+            .collect();
+        left.sort();
+        assert_eq!(left.len(), 2);
+        assert!(!left.contains(&"journal-2000-01-01.db".to_string()));
+
         std::fs::remove_dir_all(&cfg.data_dir).ok();
     }
 }

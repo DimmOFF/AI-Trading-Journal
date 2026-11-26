@@ -204,6 +204,14 @@ Everything is local:
 `journal.db` (SQLite) and `screenshots/` live there. Back up that folder and
 you have backed up the journal. Override the location with `TJ_DATA_DIR`.
 
+The app also keeps its own copies:
+
+- `backups/journal-YYYY-MM-DD.db` — a `VACUUM INTO` copy written on startup
+  (one per day, the last seven are kept). **Settings → Data → Back up now**
+  writes one immediately.
+- `logs/trading-journal.log` — stderr output and panics, rotated at 5 MB to
+  `trading-journal.1.log`. Useful when the windowed build shows nothing.
+
 Environment variables: `TJ_DATA_DIR`, `TJ_MT5_DIR`, `TJ_HOST`, `TJ_PORT`,
 `TJ_WEB_DIST`, `TJ_SYNC_THROTTLE_SECONDS`.
 

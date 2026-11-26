@@ -269,6 +269,15 @@ async fn sync(State(state): State<AppState>, Query(q): Query<HashMap<String, Str
     Ok(Json(result.as_dict()))
 }
 
+async fn backup(State(state): State<AppState>) -> ApiResult {
+    let cfg = state.cfg.clone();
+    let path = tokio::task::spawn_blocking(move || db::backup_now(&cfg))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?
+        .map_err(|e| ApiError::internal(format!("{e:#}")))?;
+    Ok(Json(json!({"file": path.to_string_lossy()})))
+}
+
 async fn read_settings(State(state): State<AppState>) -> ApiResult {
     let value = with_conn(&state, |conn| Ok(get_all_settings(conn))).await?;
     Ok(Json(value))
@@ -831,6 +840,7 @@ fn api_routes() -> Router<AppState> {
         .route("/accounts", get(list_accounts))
         .route("/accounts/{account_id}", patch(patch_account_route).delete(delete_account_route))
         .route("/sync", post(sync))
+        .route("/backup", post(backup))
         .route("/ea/install", post(install_ea))
         .route("/settings", get(read_settings).patch(patch_settings))
         .route("/timezones", get(timezones))

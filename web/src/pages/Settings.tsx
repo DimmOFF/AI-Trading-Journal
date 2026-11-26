@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Download, RefreshCw, X } from 'lucide-react'
+import { Download, RefreshCw, Save, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Badge, Button, Card, CopyBlock, ErrorBox, Field, inputCls, PageHeader, Spinner } from '../components/ui'
 import { api } from '../lib/api'
@@ -239,6 +239,26 @@ function TagList({ label, names, onSave }: { label: string; names: string[]; onS
   )
 }
 
+function BackupCard() {
+  const backup = useMutation({ mutationFn: api.backup })
+  return (
+    <Card title="Data">
+      <div className="space-y-2 text-sm text-ink-2">
+        <p>
+          A copy of the journal is written to <code>data/backups</code> on every start, one per day, and the last seven are kept.
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button onClick={() => backup.mutate()} disabled={backup.isPending}>
+            <Save size={14} /> {backup.isPending ? 'Saving…' : 'Back up now'}
+          </Button>
+          {backup.data && <span className="break-all text-xs text-pos">{backup.data.file}</span>}
+        </div>
+        {backup.error && <ErrorBox error={backup.error} />}
+      </div>
+    </Card>
+  )
+}
+
 export function SettingsPage() {
   const { data: settings, error } = useQuery({ queryKey: ['settings'], queryFn: api.settings })
   const { data: tags } = useQuery({ queryKey: ['tags'], queryFn: api.tags })
@@ -254,6 +274,7 @@ export function SettingsPage() {
         <div className="space-y-4">
           {settings ? <PreferencesCard settings={settings} /> : <Spinner />}
           {tags && <TagsCard tags={tags} />}
+          <BackupCard />
         </div>
       </div>
     </>
