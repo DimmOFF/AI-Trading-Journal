@@ -189,8 +189,11 @@ function PreferencesCard({ settings }: { settings: Settings }) {
           <Field label="Revenge window (minutes)" hint="A trade opened this soon after a losing close is flagged.">
             <input type="number" className={inputCls} value={s.revenge_minutes} onChange={(e) => setS({ ...s, revenge_minutes: Number(e.target.value) })} />
           </Field>
-          <Field label="Max trades per day" hint="Trades beyond this count as overtrading.">
+          <Field label="Max trades per day" hint="Trades beyond this count as overtrading; reaching it shows a stop banner on the dashboard.">
             <input type="number" className={inputCls} value={s.max_trades_per_day} onChange={(e) => setS({ ...s, max_trades_per_day: Number(e.target.value) })} />
+          </Field>
+          <Field label="Max daily loss (%)" hint="A loss of this share of the account balance shows a stop banner on the dashboard. 0 turns it off.">
+            <input type="number" className={inputCls} value={s.max_daily_loss_pct} onChange={(e) => setS({ ...s, max_daily_loss_pct: Number(e.target.value) })} />
           </Field>
           <Field label="Early-exit threshold (%)" hint="Winners that keep less than this share of their best open profit.">
             <input type="number" className={inputCls} value={Math.round(s.early_exit_capture * 100)} onChange={(e) => setS({ ...s, early_exit_capture: Number(e.target.value) / 100 })} />

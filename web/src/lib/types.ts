@@ -302,7 +302,15 @@ export interface Dashboard {
   account: AccountOverview
   balance: BalancePoint[]
   previous: (Summary & { from: string; to: string; by_setup?: Group[] }) | null
-  today: { net_pnl: number; trades: number; floating: number }
+  today: {
+    net_pnl: number
+    trades: number
+    floating: number
+    limit_trades: number
+    limit_loss: number | null
+    trade_limit_hit: boolean
+    loss_limit_hit: boolean
+  }
   summary: Summary
   equity: EquityPoint[]
   daily: DailyPoint[]
@@ -477,6 +485,7 @@ export interface Settings {
   sessions: SessionDef[]
   revenge_minutes: number
   max_trades_per_day: number
+  max_daily_loss_pct: number
   early_exit_capture: number
   trading_rules: string
   broker_time_mode: 'auto' | 'fixed'

@@ -334,6 +334,23 @@ fn _previous(conn: &Connection, f: &TradeFilter) -> Result<Option<Value>, String
     Ok(Some(Value::Object(out)))
 }
 
+/// The daily stop from settings. A zero count or percentage turns that limit
+/// off; the loss limit is a negative amount, so `net <= limit_loss` is a lost day.
+fn daily_limits(trades: usize, net: f64, balance: Option<f64>, settings: &Value) -> Value {
+    let limit_trades = crate::settings::as_i64(&settings["max_trades_per_day"]);
+    let pct = crate::settings::as_f64(&settings["max_daily_loss_pct"]);
+    let limit_loss = match balance {
+        Some(b) if pct > 0.0 && b > 0.0 => Some(round_n(-pct / 100.0 * b, 2)),
+        _ => None,
+    };
+    json!({
+        "limit_trades": limit_trades,
+        "limit_loss": limit_loss,
+        "trade_limit_hit": limit_trades > 0 && trades as i64 >= limit_trades,
+        "loss_limit_hit": limit_loss.is_some_and(|l| net <= l),
+    })
+}
+
 pub fn dashboard(conn: &Connection, f: &TradeFilter) -> Result<Value, String> {
     let tz = get_tz(conn);
     let rows = load_rows(conn, Some(f))?;
@@ -359,23 +376,25 @@ pub fn dashboard(conn: &Connection, f: &TradeFilter) -> Result<Value, String> {
         )
         .unwrap_or((0, 0.0));
     let today_net: f64 = today_rows.iter().map(|r| r.net_pnl).sum();
+    let account = account_overview(conn, f.account_id);
+    let settings = get_all_settings(conn);
+    let mut today = daily_limits(today_rows.len(), today_net, account["total"]["balance"].as_f64(), &settings);
+    today["net_pnl"] = json!(crate::util::round_n(today_net, 2));
+    today["trades"] = json!(today_rows.len());
+    today["floating"] = json!(crate::util::round_n(floating, 2));
     let mut daily: Vec<Value> = daily_pnl(&rows, tz).iter().map(day_stat_json).collect();
     daily.sort_by(|a, b| a["date"].as_str().unwrap_or("").cmp(b["date"].as_str().unwrap_or("")));
-    let flags = detect(&rows, &get_all_settings(conn), tz);
+    let flags = detect(&rows, &settings, tz);
 
     Ok(json!({
         "period": {
             "from": f.date_from.map(db_date),
             "to": f.date_to.map(db_date),
         },
-        "account": account_overview(conn, f.account_id),
+        "account": account,
         "balance": balance_curve(conn, start, end, f.account_id),
         "previous": _previous(conn, f)?,
-        "today": {
-            "net_pnl": crate::util::round_n(today_net, 2),
-            "trades": today_rows.len(),
-            "floating": crate::util::round_n(floating, 2),
-        },
+        "today": today,
         "summary": summarize(&rows),
         "equity": equity_curve(&rows),
         "daily": daily,
@@ -449,5 +468,27 @@ mod tests {
         let all = TradeFilter::default();
         assert_eq!(size_spec(&conn, "XAUUSD", &all)["point_value"], 10.0);
         assert!(size_spec(&conn, "EURUSD", &all).is_null());
+    }
+
+    #[test]
+    fn daily_limits_flag_a_reached_trade_or_loss_limit() {
+        let s = json!({"max_trades_per_day": 6, "max_daily_loss_pct": 2.0});
+        let ok = daily_limits(5, -10.0, Some(1000.0), &s);
+        assert_eq!(ok["limit_trades"], 6);
+        assert_eq!(ok["limit_loss"], -20.0);
+        assert_eq!(ok["trade_limit_hit"], false);
+        assert_eq!(ok["loss_limit_hit"], false);
+
+        // The limit is a stop: reaching it is already the signal.
+        let hit = daily_limits(6, -20.0, Some(1000.0), &s);
+        assert_eq!(hit["trade_limit_hit"], true);
+        assert_eq!(hit["loss_limit_hit"], true);
+
+        // 0 turns both off, and a missing balance leaves no loss limit.
+        let off = json!({"max_trades_per_day": 0, "max_daily_loss_pct": 0});
+        let none = daily_limits(99, -500.0, None, &off);
+        assert_eq!(none["trade_limit_hit"], false);
+        assert_eq!(none["loss_limit_hit"], false);
+        assert!(none["limit_loss"].is_null());
     }
 }

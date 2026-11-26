@@ -46,7 +46,7 @@ desktop + `serve` + `mcp` in one exe.
       value. The most requested missing feature. `S`
 - [ ] **Playbook / checklist** — a setup library with entry rules and a
       pre-trade checklist. Today there are only setup tags. `M`
-- [ ] **Limits as a stop signal** — `max_trades_per_day` exists in settings but
+- [x] **Limits as a stop signal** — `max_trades_per_day` exists in settings but
       only works as an after-the-fact flag. Needs a banner "daily loss / trade
       limit reached". `S`
 - [ ] **Goals and progress** — weekly target, min R, trade count, habits /

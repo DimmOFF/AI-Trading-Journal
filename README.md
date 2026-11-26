@@ -74,6 +74,10 @@ different:
   or late stops, widened stops, losses beyond 1R, holding losers, early exits,
   sizing up after a loss, losing sessions and weekdays. The dashboard totals the
   P&L of flagged trades (counted once) and shows its weekly trend.
+- **Daily stop.** A cap on trades per day and on the day's loss as a share of the
+  account balance (0 turns a cap off). The dashboard shows an amber banner when
+  the trade cap is reached and a red one when the loss cap is, so the day can
+  stop there.
 - **Prop-firm accounts.** Initial balance, profit target, max drawdown (static
   or trailing), daily drawdown, challenge phases/groups, archive and cash flows.
   When a challenge hits its target during a sync, it moves on to the next phase

@@ -1,6 +1,7 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import clsx from 'clsx'
 import {
+  AlertTriangle,
   ArrowRight,
   BadgeCheck,
   CalendarDays,
@@ -504,6 +505,29 @@ function MistakeSummary({ data }: { data: MistakeCost }) {
   )
 }
 
+function LimitsBanner({ today }: { today: Dashboard['today'] }) {
+  if (!today.trade_limit_hit && !today.loss_limit_hit) return null
+  const reasons = [
+    today.loss_limit_hit && `today is ${money(today.net_pnl)}, your loss limit is ${money(today.limit_loss ?? 0)}`,
+    today.trade_limit_hit && `you have closed ${today.trades} of ${today.limit_trades} trades today`,
+  ].filter(Boolean)
+  const loss = today.loss_limit_hit
+  return (
+    <div
+      className={clsx(
+        'flex items-start gap-2 rounded-xl border px-3 py-2 text-sm text-ink',
+        loss ? 'border-neg/30 bg-neg/10' : 'border-warn/30 bg-warn/10',
+      )}
+    >
+      <AlertTriangle size={16} className={clsx('mt-0.5 shrink-0', loss ? 'text-neg' : 'text-warn')} aria-hidden />
+      <div>
+        <span className="font-medium">Daily limit reached — stop trading for today.</span>{' '}
+        <span className="text-ink-2">Since the day started, {reasons.join(' and ')}.</span>
+      </div>
+    </div>
+  )
+}
+
 export function DashboardPage() {
   const { params, label } = usePeriod()
   const { params: accountParams, selected } = useAccount()
@@ -536,6 +560,7 @@ export function DashboardPage() {
       {error && <ErrorBox error={error} />}
       {data && s && (
         <div className="space-y-4">
+          <LimitsBanner today={data.today} />
           <div className="grid gap-4 lg:grid-cols-3">
             <AccountHero data={data} className="lg:col-span-2" />
             <WinLossCard data={data} />
