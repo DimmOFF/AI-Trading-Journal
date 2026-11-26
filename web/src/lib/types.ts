@@ -311,6 +311,17 @@ export interface Dashboard {
     trade_limit_hit: boolean
     loss_limit_hit: boolean
   }
+  week: {
+    from: string
+    net_pnl: number
+    trades: number
+    avg_r: number | null
+    goal_pct: number
+    goal_money: number | null
+    trade_goal: number
+    min_avg_r: number
+    note_streak: number
+  }
   summary: Summary
   equity: EquityPoint[]
   daily: DailyPoint[]
@@ -492,6 +503,9 @@ export interface Settings {
   revenge_minutes: number
   max_trades_per_day: number
   max_daily_loss_pct: number
+  weekly_goal_pct: number
+  weekly_trade_goal: number
+  weekly_min_avg_r: number
   early_exit_capture: number
   trading_rules: string
   playbook: PlaybookEntry[]

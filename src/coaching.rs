@@ -1,6 +1,8 @@
 //! Bundles of numbers for the UI and for Claude's coaching reviews.
 
-use chrono::{Duration, NaiveDate, Utc};
+use std::collections::HashSet;
+
+use chrono::{Datelike, Duration, NaiveDate, Utc};
 use chrono_tz::Tz;
 use rusqlite::Connection;
 use serde_json::{json, Map, Value};
@@ -351,6 +353,62 @@ fn daily_limits(trades: usize, net: f64, balance: Option<f64>, settings: &Value)
     })
 }
 
+fn note_streak(dates: &HashSet<NaiveDate>, today: NaiveDate) -> i64 {
+    // Today may not be written yet, so the streak may end yesterday.
+    let mut day = if dates.contains(&today) { today } else { today - Duration::days(1) };
+    let mut streak = 0;
+    while dates.contains(&day) {
+        streak += 1;
+        day -= Duration::days(1);
+    }
+    streak
+}
+
+/// This week's numbers against the goals in settings (a zero goal is off) and
+/// the run of consecutive days with a day note. The profit target is a share
+/// of the balance before this week's trading.
+fn week_progress(
+    conn: &Connection,
+    f: &TradeFilter,
+    balance: Option<f64>,
+    settings: &Value,
+) -> Result<Value, String> {
+    let tz = get_tz(conn);
+    let today = Utc::now().with_timezone(&tz).date_naive();
+    let monday = today - Duration::days(today.weekday().num_days_from_monday() as i64);
+    let rows = load_rows(
+        conn,
+        Some(&TradeFilter {
+            date_from: Some(monday),
+            date_to: Some(today),
+            account_id: f.account_id,
+            ..Default::default()
+        }),
+    )?;
+    let s = summarize(&rows);
+    let net = s["net_pnl"].as_f64().unwrap_or(0.0);
+    let goal_pct = crate::settings::as_f64(&settings["weekly_goal_pct"]);
+    let goal_money = match balance {
+        Some(b) if goal_pct > 0.0 && b - net > 0.0 => Some(round_n(goal_pct / 100.0 * (b - net), 2)),
+        _ => None,
+    };
+    let dates: HashSet<NaiveDate> = day_notes_between(conn, today - Duration::days(365), today)
+        .iter()
+        .map(|n| n.date)
+        .collect();
+    Ok(json!({
+        "from": db_date(monday),
+        "net_pnl": s["net_pnl"],
+        "trades": rows.len(),
+        "avg_r": s["avg_r"],
+        "goal_pct": goal_pct,
+        "goal_money": goal_money,
+        "trade_goal": crate::settings::as_i64(&settings["weekly_trade_goal"]),
+        "min_avg_r": crate::settings::as_f64(&settings["weekly_min_avg_r"]),
+        "note_streak": note_streak(&dates, today),
+    }))
+}
+
 pub fn dashboard(conn: &Connection, f: &TradeFilter) -> Result<Value, String> {
     let tz = get_tz(conn);
     let rows = load_rows(conn, Some(f))?;
@@ -377,8 +435,9 @@ pub fn dashboard(conn: &Connection, f: &TradeFilter) -> Result<Value, String> {
         .unwrap_or((0, 0.0));
     let today_net: f64 = today_rows.iter().map(|r| r.net_pnl).sum();
     let account = account_overview(conn, f.account_id);
+    let balance = account["total"]["balance"].as_f64();
     let settings = get_all_settings(conn);
-    let mut today = daily_limits(today_rows.len(), today_net, account["total"]["balance"].as_f64(), &settings);
+    let mut today = daily_limits(today_rows.len(), today_net, balance, &settings);
     today["net_pnl"] = json!(crate::util::round_n(today_net, 2));
     today["trades"] = json!(today_rows.len());
     today["floating"] = json!(crate::util::round_n(floating, 2));
@@ -395,6 +454,7 @@ pub fn dashboard(conn: &Connection, f: &TradeFilter) -> Result<Value, String> {
         "balance": balance_curve(conn, start, end, f.account_id),
         "previous": _previous(conn, f)?,
         "today": today,
+        "week": week_progress(conn, f, balance, &settings)?,
         "summary": summarize(&rows),
         "equity": equity_curve(&rows),
         "daily": daily,
@@ -490,5 +550,31 @@ mod tests {
         assert_eq!(none["trade_limit_hit"], false);
         assert_eq!(none["loss_limit_hit"], false);
         assert!(none["limit_loss"].is_null());
+    }
+
+    #[test]
+    fn note_streak_counts_back_from_today_or_yesterday() {
+        let today = NaiveDate::from_ymd_opt(2026, 11, 26).unwrap();
+        let days = |offsets: &[i64]| -> HashSet<NaiveDate> {
+            offsets.iter().map(|n| today - Duration::days(*n)).collect()
+        };
+        assert_eq!(note_streak(&days(&[0, 1, 2]), today), 3);
+        // Nothing written today yet: the streak still ends yesterday.
+        assert_eq!(note_streak(&days(&[1, 2]), today), 2);
+        assert_eq!(note_streak(&days(&[2, 3]), today), 0);
+        assert_eq!(note_streak(&days(&[]), today), 0);
+    }
+
+    #[test]
+    fn week_progress_turns_a_percentage_goal_into_money() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        let settings = json!({"weekly_goal_pct": 2.0, "weekly_trade_goal": 10, "weekly_min_avg_r": 0.5});
+        let week = week_progress(&conn, &TradeFilter::default(), Some(1000.0), &settings).unwrap();
+        assert_eq!(week["goal_money"], 20.0);
+        assert_eq!(week["trade_goal"], 10);
+        assert_eq!(week["min_avg_r"], 0.5);
+        assert_eq!(week["trades"], 0);
+        assert_eq!(week["note_streak"], 0);
     }
 }

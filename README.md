@@ -76,6 +76,9 @@ different:
   P&L of flagged trades (counted once) and shows its weekly trend.
 - **Playbook.** A setup library: entry rules per setup and a checklist to tick
   before entering a trade.
+- **Goals and progress.** A weekly profit target as a share of the balance, a
+  trade count and a minimum average R, shown as progress bars on the dashboard
+  together with the run of days that have a day note.
 - **Daily stop.** A cap on trades per day and on the day's loss as a share of the
   account balance (0 turns a cap off). The dashboard shows an amber banner when
   the trade cap is reached and a red one when the loss cap is, so the day can

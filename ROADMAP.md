@@ -49,7 +49,7 @@ desktop + `serve` + `mcp` in one exe.
 - [x] **Limits as a stop signal** — `max_trades_per_day` exists in settings but
       only works as an after-the-fact flag. Needs a banner "daily loss / trade
       limit reached". `S`
-- [ ] **Goals and progress** — weekly target, min R, trade count, habits /
+- [x] **Goals and progress** — weekly target, min R, trade count, habits /
       streak. `M`
 - [ ] **Sync health alerts** — `ea_seen_at` already exists: warn "EA silent for 3
       hours", "5 trades without notes". `S`

@@ -195,6 +195,15 @@ function PreferencesCard({ settings }: { settings: Settings }) {
           <Field label="Max daily loss (%)" hint="A loss of this share of the account balance shows a stop banner on the dashboard. 0 turns it off.">
             <input type="number" className={inputCls} value={s.max_daily_loss_pct} onChange={(e) => setS({ ...s, max_daily_loss_pct: Number(e.target.value) })} />
           </Field>
+          <Field label="Weekly profit goal (%)" hint="Share of the balance before this week's trading. 0 turns it off.">
+            <input type="number" className={inputCls} value={s.weekly_goal_pct} onChange={(e) => setS({ ...s, weekly_goal_pct: Number(e.target.value) })} />
+          </Field>
+          <Field label="Weekly trade goal" hint="Closed trades this week. 0 turns it off.">
+            <input type="number" className={inputCls} value={s.weekly_trade_goal} onChange={(e) => setS({ ...s, weekly_trade_goal: Number(e.target.value) })} />
+          </Field>
+          <Field label="Minimum average R" hint="The week's average R multiple to aim for. 0 turns it off.">
+            <input type="number" step="any" className={inputCls} value={s.weekly_min_avg_r} onChange={(e) => setS({ ...s, weekly_min_avg_r: Number(e.target.value) })} />
+          </Field>
           <Field label="Early-exit threshold (%)" hint="Winners that keep less than this share of their best open profit.">
             <input type="number" className={inputCls} value={Math.round(s.early_exit_capture * 100)} onChange={(e) => setS({ ...s, early_exit_capture: Number(e.target.value) / 100 })} />
           </Field>

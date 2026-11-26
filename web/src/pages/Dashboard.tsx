@@ -528,6 +528,58 @@ function LimitsBanner({ today }: { today: Dashboard['today'] }) {
   )
 }
 
+function Goal({ label, value, bar }: { label: string; value: string; bar?: { value: number; max: number } }) {
+  const share = bar && bar.max > 0 ? Math.max(0, Math.min(1, bar.value / bar.max)) : null
+  return (
+    <div>
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-xs text-muted">{label}</span>
+        <span className="num text-sm font-medium">{value}</span>
+      </div>
+      {share !== null && (
+        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-surface-3" aria-hidden>
+          <div className={clsx('h-full rounded-full', share >= 1 ? 'bg-pos' : 'bg-accent')} style={{ width: `${share * 100}%` }} />
+        </div>
+      )}
+    </div>
+  )
+}
+
+function GoalsCard({ week }: { week: Dashboard['week'] }) {
+  if (week.goal_pct <= 0 && week.trade_goal <= 0 && week.min_avg_r <= 0) return null
+  return (
+    <Card title="This week's goals" icon={Target}>
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {week.goal_pct > 0 && (
+          <Goal
+            label={week.goal_money === null ? `Profit target (${week.goal_pct}%)` : 'Profit target'}
+            value={
+              week.goal_money === null
+                ? `${money(week.net_pnl)} · ${week.goal_pct}%`
+                : `${money(week.net_pnl)} / ${money(week.goal_money)}`
+            }
+            bar={week.goal_money === null ? undefined : { value: week.net_pnl, max: week.goal_money }}
+          />
+        )}
+        {week.trade_goal > 0 && (
+          <Goal label="Trades" value={`${week.trades} / ${week.trade_goal}`} bar={{ value: week.trades, max: week.trade_goal }} />
+        )}
+        {week.min_avg_r > 0 && (
+          <Goal
+            label="Average R"
+            value={`${week.avg_r === null ? '—' : `${week.avg_r >= 0 ? '+' : '−'}${Math.abs(week.avg_r).toFixed(2)}`} / ${week.min_avg_r.toFixed(2)}`}
+            bar={{ value: week.avg_r ?? 0, max: week.min_avg_r }}
+          />
+        )}
+        <Goal label="Journaling streak" value={`${week.note_streak} ${week.note_streak === 1 ? 'day' : 'days'}`} />
+      </div>
+      <p className="mt-3 text-[11px] text-muted">
+        Week from {week.from}. Set the goals in Settings → Preferences.
+      </p>
+    </Card>
+  )
+}
+
 export function DashboardPage() {
   const { params, label } = usePeriod()
   const { params: accountParams, selected } = useAccount()
@@ -567,6 +619,7 @@ export function DashboardPage() {
           </div>
 
           {scoped && <PropPanel account={scoped} />}
+          <GoalsCard week={data.week} />
 
           {s.trades === 0 ? (
             <Empty title="No closed trades in this range" icon={CalendarDays}>
