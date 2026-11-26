@@ -1,0 +1,57 @@
+#!/bin/sh
+# Keep the version in Cargo.toml and Cargo.lock with the build.
+#
+# A feature or a breaking change needs a minor or major version, which no hook
+# can guess: set it in Cargo.toml yourself and this hook syncs Cargo.lock.
+# Everything else gets the patch bumped here, and commit-msg then checks the
+# result against the commit type.
+set -eu
+
+cd "$(git rev-parse --show-toplevel)"
+
+# Markdown, docs/ and the license: the exe does not change, so leave the
+# version alone.
+if ! git diff --cached --name-only | grep -qvE '(^|/)(docs/|LICENSE$)|\.md$'; then
+  exit 0
+fi
+
+read_ver() {
+  sed -n 's/^version = "\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' "$1" 2>/dev/null | head -n 1
+}
+
+# Replace the version line: the first one, or the first after `name = "tj"`.
+# Keeps a CR if the file has CRLF endings.
+# shortcut: Git for Windows awk rewrites the file with LF endings; git
+# normalizes line endings on add, so this does not reach the commit.
+set_version() {
+  awk -v pkg="$4" -v old="version = \"$2\"" -v new="version = \"$3\"" '
+    { line = $0; cr = ""
+      if (sub(/\r$/, "", line)) cr = "\r"
+      if (pkg != "" && line == pkg) seen = 1
+      if (!done && (pkg == "" || seen) && line == old) { print new cr; done = 1; next }
+      print $0 }
+  ' "$1" > "$1.tmp"
+  mv "$1.tmp" "$1"
+}
+
+cur=$(read_ver Cargo.toml)
+[ -n "$cur" ] || { echo "version: no version line in Cargo.toml" >&2; exit 1; }
+
+head_ver=$(git show HEAD:Cargo.toml 2>/dev/null | sed -n 's/^version = "\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' | head -n 1)
+next=$cur
+if [ -z "$head_ver" ] || [ "$head_ver" = "$cur" ]; then
+  major=${cur%%.*}
+  rest=${cur#*.}
+  minor=${rest%%.*}
+  patch=${rest#*.}
+  next="$major.$minor.$((patch + 1))"
+  set_version Cargo.toml "$cur" "$next" ""
+fi
+
+lock_ver=$(awk '/^name = "tj"$/{seen = 1; next} seen && /^version = /{gsub(/[^0-9.]/, ""); print; exit}' Cargo.lock)
+if [ -n "$lock_ver" ] && [ "$lock_ver" != "$next" ]; then
+  set_version Cargo.lock "$lock_ver" "$next" 'name = "tj"'
+fi
+
+git add -- Cargo.toml Cargo.lock
+[ "$cur" = "$next" ] || echo "version $cur -> $next"

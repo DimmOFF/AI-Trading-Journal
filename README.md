@@ -307,7 +307,7 @@ database schema, the CLI, the HTTP API and the behaviour of the screens.
 | Incompatible: old data or settings stop working, a route or command changes meaning | **major** `X.0.0` |
 | New feature; existing data and calls keep working | **minor** `x.Y.0` |
 | Bug fix or internal change with no new feature | **patch** `x.y.Z` |
-| Docs, CI, tests, formatting: the exe is unchanged | none |
+| Docs only (`.md`, `docs/`, `LICENSE`): the exe is unchanged | none |
 
 Enable the commit hook once per clone:
 
@@ -315,12 +315,13 @@ Enable the commit hook once per clone:
 scripts\install-git-hooks.cmd
 ```
 
-The hook reads the [Conventional Commits](https://www.conventionalcommits.org/)
-type from the commit subject (`feat:`, `fix:`, `docs:`…) and bumps
-`Cargo.toml` and `Cargo.lock` by the level above in the same commit. `!` after
-the type or a `BREAKING CHANGE:` footer makes it a major bump. A version set in
-`Cargo.toml` by hand wins — the hook then leaves both files alone. Rebuild the
-exe to see the new number.
+The commit hooks read the [Conventional Commits](https://www.conventionalcommits.org/)
+type from the message. A fix or an internal change gets its patch bumped
+automatically. A feature (`feat:`) or a breaking change (`!` after the type, or
+a `BREAKING CHANGE:` footer) needs a minor or major version, which no hook can
+guess: set it in `Cargo.toml`, and the hooks sync `Cargo.lock` and refuse the
+commit when the version does not match the type. Docs-only commits leave the
+version alone. Rebuild the exe to see the new number.
 
 ## Roadmap
 

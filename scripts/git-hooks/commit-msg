@@ -1,76 +1,74 @@
 #!/bin/sh
-# Keep the version in Cargo.toml and Cargo.lock moving with the build, by the
-# level Semantic Versioning asks for, taken from the commit subject type
-# (Conventional Commits):
+# Check the version bump against the commit type (Semantic Versioning):
 #
-#   feat: ...                        new, backward compatible feature  -> MINOR
-#   type!: ... / BREAKING CHANGE     incompatible change               -> MAJOR
-#   fix:, perf:, refactor:, chore:, build: and the rest                 -> PATCH
-#   docs:, ci:, test:, style:        the exe does not change            -> no bump
+#   type!: ... / BREAKING CHANGE   major
+#   feat: ...                      minor
+#   anything else                  patch
+#   docs:, ci:, test:, style:      no requirement
 #
-# A version typed in Cargo.toml by hand wins: the hook then leaves it alone.
-# This is a commit-msg hook because pre-commit runs before git writes the
-# message, where COMMIT_EDITMSG still holds the previous commit's text.
+# pre-commit bumps the patch; a minor or major version is set by hand in
+# Cargo.toml. This refuses a feature or a breaking change that was left on a
+# patch bump, so a new feature never ships as a bug fix.
 # Installed with: git config core.hooksPath scripts/git-hooks
 set -eu
 
 cd "$(git rev-parse --show-toplevel)"
 
-ver=$(sed -n 's/^version = "\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' Cargo.toml | head -n 1)
-[ -n "$ver" ] || { echo "version bump: no version line in Cargo.toml" >&2; exit 1; }
-
-head_ver=$(git show HEAD:Cargo.toml 2>/dev/null | sed -n 's/^version = "\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' | head -n 1)
-if [ -n "$head_ver" ] && [ "$head_ver" != "$ver" ]; then
-  exit 0
-fi
-
 msg=$(cat "${1:-$(git rev-parse --git-dir)/COMMIT_EDITMSG}" 2>/dev/null || true)
 subject=$(printf '%s\n' "$msg" | head -n 1)
 
 type=""
-breaking=""
+level=patch
 if printf '%s' "$subject" | grep -Eq '^[A-Za-z]+(\([^)]*\))?!?: '; then
   type=$(printf '%s' "$subject" | sed 's/[(:!].*//' | tr 'A-Z' 'a-z')
 fi
-case "$subject" in *'!:'*) breaking=1 ;; esac
-case "$msg" in *'BREAKING CHANGE'*) breaking=1 ;; esac
-
-major=${ver%%.*}
-rest=${ver#*.}
-minor=${rest%%.*}
-patch=${rest#*.}
-
-if [ -n "$breaking" ]; then
-  next="$((major + 1)).0.0"
-elif [ "$type" = feat ]; then
-  next="$major.$((minor + 1)).0"
-elif [ -z "$type" ]; then
-  next="$major.$minor.$((patch + 1))"
-  echo "version bump: no conventional type in the subject, treating it as a fix (patch)" >&2
-else
+case "$subject" in *'!:'*) level=major ;; esac
+case "$msg" in *'BREAKING CHANGE'*) level=major ;; esac
+if [ "$level" != major ]; then
   case "$type" in
-    docs|ci|test|style) exit 0 ;;
-    *) next="$major.$minor.$((patch + 1))" ;;
+    feat) level=minor ;;
+    docs|ci|test|style) level=none ;;
   esac
 fi
+if [ "$level" = none ]; then
+  exit 0
+fi
 
-# Replace the first matching line (Cargo.toml) or the first one after `pkg`
-# (Cargo.lock). Keeps a CR if the file has CRLF endings.
-# shortcut: Git for Windows awk rewrites the file with LF endings; git
-# normalizes line endings on add, so this does not reach the commit.
-bump() {
-  awk -v pkg="$2" -v old="version = \"$ver\"" -v new="version = \"$next\"" '
-    { line = $0; cr = ""
-      if (sub(/\r$/, "", line)) cr = "\r"
-      if (pkg != "" && line == pkg) seen = 1
-      if (!done && (pkg == "" || seen) && line == old) { print new cr; done = 1; next }
-      print $0 }
-  ' "$1" > "$1.tmp"
-  mv "$1.tmp" "$1"
+read_ver() {
+  sed -n 's/^version = "\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' 2>/dev/null | head -n 1
 }
 
-bump Cargo.toml ""
-bump Cargo.lock 'name = "tj"'
+head_ver=$(git show HEAD:Cargo.toml 2>/dev/null | read_ver)
+cur=$(git show :Cargo.toml | read_ver)
+if [ -z "$head_ver" ] || [ -z "$cur" ]; then
+  exit 0
+fi
 
-git add -- Cargo.toml Cargo.lock
-echo "version $ver -> $next"
+major=${head_ver%%.*}
+rest=${head_ver#*.}
+minor=${rest%%.*}
+patch=${rest#*.}
+case "$level" in
+  major) want="$((major + 1)).0.0" ;;
+  minor) want="$major.$((minor + 1)).0" ;;
+  *) want="$major.$minor.$((patch + 1))" ;;
+esac
+
+cur_major=${cur%%.*}
+cur_rest=${cur#*.}
+cur_minor=${cur_rest%%.*}
+ok=0
+if [ "$level" = major ]; then
+  if [ "$cur_major" -gt "$major" ]; then ok=1; fi
+elif [ "$level" = minor ]; then
+  if [ "$cur_major" -gt "$major" ] || [ "$cur_minor" -gt "$minor" ]; then ok=1; fi
+elif [ "$cur" != "$head_ver" ]; then
+  ok=1
+fi
+if [ "$ok" = 1 ]; then
+  exit 0
+fi
+
+echo "version: this commit is a $level change ($head_ver -> $want) but Cargo.toml has $cur." >&2
+echo "Set version = \"$want\" in Cargo.toml and commit again; the lock follows." >&2
+exit 1
