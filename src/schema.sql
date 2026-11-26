@@ -27,6 +27,9 @@ CREATE TABLE IF NOT EXISTS accounts (
     max_dd_pct FLOAT,
     daily_dd_pct FLOAT,
     dd_mode VARCHAR(8),
+    consistency_pct FLOAT,
+    min_days INTEGER,
+    phase_started_at DATETIME,
     PRIMARY KEY (id),
     CONSTRAINT uq_accounts_source_login_server UNIQUE (source, login, server)
 );

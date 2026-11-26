@@ -89,7 +89,9 @@ different:
 - **Prop-firm accounts.** Initial balance, profit target, max drawdown (static
   or trailing), daily drawdown, challenge phases/groups, archive and cash flows.
   When a challenge hits its target during a sync, it moves on to the next phase
-  by itself and the new phase starts from the current balance.
+  by itself and the new phase starts from the current balance. The consistency
+  rule (the best day's share of the phase profit) and a minimum number of
+  trading days are tracked over the current phase too.
 - **AI coach.** Claude Desktop / Claude Code connects through MCP and can read
   the journal, annotate trades, log manual trades, write day notes, set trading
   rules and save reviews. 16 tools and 5 prompts (`weekly_review`,

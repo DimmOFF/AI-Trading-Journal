@@ -168,6 +168,9 @@ pub struct Account {
     pub max_dd_pct: Option<f64>,
     pub daily_dd_pct: Option<f64>,
     pub dd_mode: Option<String>,
+    pub consistency_pct: Option<f64>,
+    pub min_days: Option<i64>,
+    pub phase_started_at: Option<DateTime<Utc>>,
 }
 
 impl Account {
@@ -198,6 +201,9 @@ impl Account {
             max_dd_pct: row.get("max_dd_pct")?,
             daily_dd_pct: row.get("daily_dd_pct")?,
             dd_mode: row.get("dd_mode")?,
+            consistency_pct: row.get("consistency_pct")?,
+            min_days: row.get("min_days")?,
+            phase_started_at: dt(row, "phase_started_at")?,
         })
     }
 }

@@ -23,6 +23,8 @@ export function AccountSettingsModal({ account, onClose }: { account: AccountRow
   const [target, setTarget] = useState('')
   const [maxDd, setMaxDd] = useState('')
   const [dailyDd, setDailyDd] = useState('')
+  const [consistency, setConsistency] = useState('')
+  const [minDays, setMinDays] = useState('')
   const [mode, setMode] = useState<'static' | 'trailing'>('static')
   const [archived, setArchived] = useState(false)
   const [confirm, setConfirm] = useState('')
@@ -35,6 +37,8 @@ export function AccountSettingsModal({ account, onClose }: { account: AccountRow
     setTarget(account.target_pct === null ? '' : String(account.target_pct))
     setMaxDd(account.max_dd_pct === null ? '' : String(account.max_dd_pct))
     setDailyDd(account.daily_dd_pct === null ? '' : String(account.daily_dd_pct))
+    setConsistency(account.consistency_pct === null ? '' : String(account.consistency_pct))
+    setMinDays(account.min_days === null ? '' : String(account.min_days))
     setMode(account.dd_mode ?? 'static')
     setArchived(account.archived)
     setConfirm('')
@@ -49,6 +53,8 @@ export function AccountSettingsModal({ account, onClose }: { account: AccountRow
         target_pct: numOrNull(target),
         max_dd_pct: numOrNull(maxDd),
         daily_dd_pct: numOrNull(dailyDd),
+        consistency_pct: numOrNull(consistency),
+        min_days: numOrNull(minDays),
         dd_mode: mode,
         archived,
       }),
@@ -108,6 +114,12 @@ export function AccountSettingsModal({ account, onClose }: { account: AccountRow
                 <option value="static">Static</option>
                 <option value="trailing">Trailing</option>
               </select>
+            </Field>
+            <Field label="Consistency %" hint="The best day's profit as a share of total profit; above this breaches the rule.">
+              <input className={inputCls} inputMode="decimal" value={consistency} onChange={(e) => setConsistency(e.target.value)} />
+            </Field>
+            <Field label="Min trading days" hint="Days with at least one closed trade in the phase.">
+              <input className={inputCls} inputMode="numeric" value={minDays} onChange={(e) => setMinDays(e.target.value)} />
             </Field>
           </div>
 

@@ -219,6 +219,31 @@ function PropPanel({ account }: { account: AccountRow }) {
       tone: p.daily_breached ? 'neg' : 'warn',
     })
   }
+  if (p.consistency_limit !== null && p.consistency_limit > 0) {
+    bars.push({
+      label: 'Consistency',
+      value: p.consistency ?? 0,
+      limit: p.consistency_limit,
+      text:
+        p.consistency === null
+          ? `No profit yet · max ${pct(p.consistency_limit)} from one day`
+          : `${pct(p.consistency)} from the best day · max ${pct(p.consistency_limit)}`,
+      bar: p.consistency_breached ? 'bg-neg' : 'bg-accent',
+      flag: p.consistency_breached ? 'Breached' : 'OK',
+      tone: p.consistency_breached ? 'neg' : 'accent',
+    })
+  }
+  if (p.min_days !== null && p.min_days > 0) {
+    bars.push({
+      label: 'Trading days',
+      value: p.trading_days,
+      limit: p.min_days,
+      text: `${p.trading_days} of ${p.min_days} days`,
+      bar: p.min_days_met ? 'bg-pos' : 'bg-warn',
+      flag: p.min_days_met ? 'Met' : 'Open',
+      tone: p.min_days_met ? 'pos' : 'warn',
+    })
+  }
   const label = account.challenge ?? (account.kind ? KIND_LABELS[account.kind] : account.name)
   return (
     <Card title={`Prop rules · ${label}`} icon={Target}>

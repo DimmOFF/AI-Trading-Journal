@@ -195,6 +195,12 @@ export interface PropMetrics {
   daily_limit: number | null
   daily_remaining: number | null
   daily_breached: boolean | null
+  consistency: number | null
+  consistency_limit: number | null
+  consistency_breached: boolean | null
+  trading_days: number
+  min_days: number | null
+  min_days_met: boolean | null
 }
 
 export interface AccountRow extends AccountMoney {
@@ -212,6 +218,8 @@ export interface AccountRow extends AccountMoney {
   max_dd_pct: number | null
   daily_dd_pct: number | null
   dd_mode: 'static' | 'trailing' | null
+  consistency_pct: number | null
+  min_days: number | null
   archived: boolean
   closed_trades: number
   prop: PropMetrics | null

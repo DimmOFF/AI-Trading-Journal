@@ -210,6 +210,9 @@ fn migrate(conn: &Conn) -> Result<()> {
         ("accounts", "max_dd_pct", "FLOAT"),
         ("accounts", "daily_dd_pct", "FLOAT"),
         ("accounts", "dd_mode", "VARCHAR(8)"),
+        ("accounts", "consistency_pct", "FLOAT"),
+        ("accounts", "min_days", "INTEGER"),
+        ("accounts", "phase_started_at", "DATETIME"),
     ] {
         if !has_column(conn, table, column)? {
             conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))?;

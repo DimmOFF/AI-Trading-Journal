@@ -59,8 +59,10 @@ desktop + `serve` + `mcp` in one exe.
 Today there is target/DD/phases, but not the things that most often fail
 challenges:
 
-- [ ] **Consistency rule** (max share of one day in profit), min trading days,
-      max positions, news/weekend rules — key at FTMO/FundedNext. `M`
+- [x] **Consistency rule** (max share of one day in profit) and minimum trading
+      days, measured over the current phase. `M`
+- [ ] **More prop rules** — max positions, news and weekend rules; the news rule
+      needs a feed. `M`
 - [ ] **Payouts / profit split and challenge ROI** including the cost of the
       attempt — what was actually earned on the prop. `M`
 - [x] **Automatic phase transition** challenge1 → challenge2 → proplive when the

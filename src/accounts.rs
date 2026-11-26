@@ -146,6 +146,8 @@ pub fn account_overview(conn: &Connection, scope: Option<i64>) -> Value {
             "max_dd_pct": a.max_dd_pct,
             "daily_dd_pct": a.daily_dd_pct,
             "dd_mode": a.dd_mode.as_deref(),
+            "consistency_pct": a.consistency_pct,
+            "min_days": a.min_days,
             "archived": a.archived_at.is_some(),
             "balance": round_n(balance, 2),
             "equity": round_n(equity, 2),
@@ -327,6 +329,31 @@ pub fn prop_metrics(conn: &Connection, a: &Account, balance: f64, now: DateTime<
     let daily_remaining = daily_limit.map(|l| l - daily_used);
     let daily_breached = daily_limit.map(|l| daily_used >= l - 1e-9);
 
+    // Consistency and trading days count the closed trades of this phase: from
+    // the last promotion when there was one, otherwise the whole history.
+    let mut by_day: HashMap<chrono::NaiveDate, f64> = HashMap::new();
+    let phase = a.phase_started_at.map(|t| db_dt(&t));
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT close_time, net_pnl FROM trades
+         WHERE account_id = ?1 AND status = 'closed' AND close_time IS NOT NULL
+           AND (?2 IS NULL OR close_time >= ?2)",
+    ) {
+        if let Ok(rows) = stmt.query_map(rusqlite::params![a.id, phase], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
+        }) {
+            for (close, net) in rows.flatten() {
+                if let Some(t) = parse_dt(&close) {
+                    let day = (t + Duration::seconds(a.utc_offset_sec)).date_naive();
+                    *by_day.entry(day).or_insert(0.0) += net;
+                }
+            }
+        }
+    }
+    let trading_days = by_day.len() as i64;
+    let best_day = by_day.values().copied().fold(0.0, f64::max);
+    let phase_profit: f64 = by_day.values().sum();
+    let consistency = (phase_profit > 0.0 && best_day > 0.0).then(|| best_day / phase_profit);
+
     json!({
         "initial_balance": round_n(initial, 2),
         "balance": round_n(balance, 2),
@@ -346,6 +373,15 @@ pub fn prop_metrics(conn: &Connection, a: &Account, balance: f64, now: DateTime<
         "daily_limit": daily_limit.map(|v| round_n(v, 2)),
         "daily_remaining": daily_remaining.map(|v| round_n(v, 2)),
         "daily_breached": daily_breached,
+        "consistency": consistency.map(|v| round_n(v, 4)),
+        "consistency_limit": a.consistency_pct.map(|p| round_n(p / 100.0, 4)),
+        "consistency_breached": match (consistency, a.consistency_pct) {
+            (Some(c), Some(p)) => Some(c > p / 100.0 + 1e-9),
+            _ => None,
+        },
+        "trading_days": trading_days,
+        "min_days": a.min_days,
+        "min_days_met": a.min_days.map(|m| trading_days >= m),
     })
 }
 
@@ -368,8 +404,8 @@ pub fn advance_challenges(conn: &Connection) -> Result<usize, String> {
             continue;
         }
         conn.execute(
-            "UPDATE accounts SET kind = ?1, initial_balance = ?2 WHERE id = ?3",
-            rusqlite::params![next, balance, a.id],
+            "UPDATE accounts SET kind = ?1, initial_balance = ?2, phase_started_at = ?3 WHERE id = ?4",
+            rusqlite::params![next, balance, db_dt(&now()), a.id],
         )
         .map_err(|e| e.to_string())?;
         advanced += 1;
@@ -530,6 +566,8 @@ pub fn patch_account(conn: &Connection, id: i64, body: &Map<String, Value>) -> R
     let target_pct = patch_number(body, "target_pct", a.target_pct)?;
     let max_dd_pct = patch_number(body, "max_dd_pct", a.max_dd_pct)?;
     let daily_dd_pct = patch_number(body, "daily_dd_pct", a.daily_dd_pct)?;
+    let consistency_pct = patch_number(body, "consistency_pct", a.consistency_pct)?;
+    let min_days = patch_number(body, "min_days", a.min_days.map(|v| v as f64))?.map(|v| v.max(0.0) as i64);
     let archived_at = match body.get("archived") {
         None => a.archived_at,
         Some(Value::Bool(true)) => Some(now()),
@@ -540,6 +578,7 @@ pub fn patch_account(conn: &Connection, id: i64, body: &Map<String, Value>) -> R
     conn.execute(
         "UPDATE accounts SET kind = :kind, challenge = :challenge, initial_balance = :initial_balance,
             target_pct = :target_pct, max_dd_pct = :max_dd_pct, daily_dd_pct = :daily_dd_pct,
+            consistency_pct = :consistency_pct, min_days = :min_days,
             dd_mode = :dd_mode, archived_at = :archived_at
          WHERE id = :id",
         named_params! {
@@ -549,6 +588,8 @@ pub fn patch_account(conn: &Connection, id: i64, body: &Map<String, Value>) -> R
             ":target_pct": target_pct,
             ":max_dd_pct": max_dd_pct,
             ":daily_dd_pct": daily_dd_pct,
+            ":consistency_pct": consistency_pct,
+            ":min_days": min_days,
             ":dd_mode": dd_mode,
             ":archived_at": db_dt_opt(archived_at),
             ":id": id,
@@ -641,6 +682,16 @@ mod tests {
         .unwrap();
     }
 
+    fn closed_trade(conn: &Connection, account_id: i64, ticket: i64, close: DateTime<Utc>, net: f64) {
+        conn.execute(
+            "INSERT INTO trades (id, account_id, source, leg, symbol, instrument, direction, status, volume,
+                open_time, close_time, entry_price, commission, swap, gross_pnl, net_pnl, created_at, updated_at)
+             VALUES (?1, ?2, 'mt5', 0, 'X', 'X', 'long', 'closed', 1, ?3, ?3, 1, 0, 0, ?4, ?4, ?3, ?3)",
+            rusqlite::params![ticket, account_id, db_dt(&close), net],
+        )
+        .unwrap();
+    }
+
     #[test]
     fn prop_target_and_drawdown_static_vs_trailing() {
         let conn = conn();
@@ -670,6 +721,47 @@ mod tests {
         assert_eq!(m["peak_balance"], 10_600.0);
         assert_eq!(m["dd_used"], 400.0);
         assert_eq!(m["dd_remaining"], 100.0);
+    }
+
+    #[test]
+    fn consistency_and_trading_days_follow_the_phase() {
+        let conn = conn();
+        let now = Utc.with_ymd_and_hms(2026, 11, 25, 12, 0, 0).unwrap();
+        let id = account(&conn, "1", Some(10_000.0), Some(10.0), Some(5.0), Some(2.0), "static", 0);
+        deal(&conn, id, 1, now - Duration::days(10), 10_000.0);
+        // Three days: +600, +200, +200. The best day is 60% of the profit.
+        closed_trade(&conn, id, 1, now - Duration::days(3), 600.0);
+        closed_trade(&conn, id, 2, now - Duration::days(2), 200.0);
+        closed_trade(&conn, id, 3, now - Duration::days(1), 200.0);
+
+        patch_account(&conn, id, json!({"consistency_pct": 65.0, "min_days": 4}).as_object().unwrap())
+            .unwrap();
+        let a = get_account(&conn, id).unwrap().unwrap();
+        let m = prop_metrics(&conn, &a, 11_000.0, now);
+        assert_eq!(m["trading_days"], 3);
+        assert_eq!(m["consistency"], 0.6);
+        assert_eq!(m["consistency_limit"], 0.65);
+        assert_eq!(m["consistency_breached"], false);
+        assert_eq!(m["min_days"], 4);
+        assert_eq!(m["min_days_met"], false);
+
+        patch_account(&conn, id, json!({"consistency_pct": 50.0, "min_days": 3}).as_object().unwrap())
+            .unwrap();
+        let a = get_account(&conn, id).unwrap().unwrap();
+        let m = prop_metrics(&conn, &a, 11_000.0, now);
+        assert_eq!(m["consistency_breached"], true);
+        assert_eq!(m["min_days_met"], true);
+
+        // Only trades closed after a promotion count towards the next phase.
+        conn.execute(
+            "UPDATE accounts SET phase_started_at = ?1 WHERE id = ?2",
+            rusqlite::params![db_dt(&(now - Duration::days(1) - Duration::hours(1))), id],
+        )
+        .unwrap();
+        let a = get_account(&conn, id).unwrap().unwrap();
+        let m = prop_metrics(&conn, &a, 11_000.0, now);
+        assert_eq!(m["trading_days"], 1);
+        assert_eq!(m["consistency"], 1.0);
     }
 
     #[test]
@@ -789,6 +881,7 @@ mod tests {
         let a = get_account(&conn, id).unwrap().unwrap();
         assert_eq!(a.kind.as_deref(), Some("challenge2"));
         assert_eq!(a.initial_balance, Some(11_000.0));
+        assert!(a.phase_started_at.is_some());
 
         // The next phase starts at zero profit, so it is not promoted again.
         assert_eq!(advance_challenges(&conn).unwrap(), 0);
