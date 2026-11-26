@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import clsx from 'clsx'
-import { BarChart3, CalendarDays, ChevronDown, ChevronRight, LayoutDashboard, List, MoreHorizontal, RefreshCw, Settings, Sparkles } from 'lucide-react'
+import { BarChart3, BookOpen, CalendarDays, ChevronDown, ChevronRight, LayoutDashboard, List, MoreHorizontal, RefreshCw, Settings, Sparkles } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { isRouteErrorResponse, Link, NavLink, Outlet, useRouteError } from 'react-router-dom'
 import { AccountSettingsModal } from './AccountSettings'
@@ -15,6 +15,7 @@ const NAV = [
   { to: '/calendar', label: 'Calendar', icon: CalendarDays },
   { to: '/trades', label: 'Trades', icon: List },
   { to: '/instruments', label: 'Instruments', icon: BarChart3 },
+  { to: '/playbook', label: 'Playbook', icon: BookOpen },
   { to: '/coach', label: 'AI Coach', icon: Sparkles },
   { to: '/settings', label: 'Settings', icon: Settings },
 ]

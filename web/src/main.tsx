@@ -11,6 +11,7 @@ import { CoachPage } from './pages/Coach'
 import { DashboardPage } from './pages/Dashboard'
 import { InstrumentDetailPage } from './pages/InstrumentDetail'
 import { InstrumentsPage } from './pages/Instruments'
+import { PlaybookPage } from './pages/Playbook'
 import { SettingsPage } from './pages/Settings'
 import { TradeDetailPage } from './pages/TradeDetail'
 import { TradesPage } from './pages/Trades'
@@ -34,6 +35,7 @@ const router = createBrowserRouter([
       { path: '/trades/:id', element: <TradeDetailPage /> },
       { path: '/instruments', element: <InstrumentsPage /> },
       { path: '/instruments/:symbol', element: <InstrumentDetailPage /> },
+      { path: '/playbook', element: <PlaybookPage /> },
       { path: '/coach', element: <CoachPage /> },
       { path: '/coach/:id', element: <CoachPage /> },
       { path: '/settings', element: <SettingsPage /> },

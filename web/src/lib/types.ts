@@ -480,6 +480,12 @@ export interface SessionDef {
   end: number
 }
 
+export interface PlaybookEntry {
+  setup: string
+  rules: string
+  checklist: string[]
+}
+
 export interface Settings {
   display_timezone: string
   sessions: SessionDef[]
@@ -488,6 +494,7 @@ export interface Settings {
   max_daily_loss_pct: number
   early_exit_capture: number
   trading_rules: string
+  playbook: PlaybookEntry[]
   broker_time_mode: 'auto' | 'fixed'
   fx_rates: Record<string, number>
 }

@@ -26,6 +26,7 @@ pub fn defaults() -> Map<String, Value> {
     m.insert("max_daily_loss_pct".into(), json!(0));
     m.insert("early_exit_capture".into(), json!(0.4));
     m.insert("trading_rules".into(), json!(""));
+    m.insert("playbook".into(), json!([]));
     m.insert("broker_time_mode".into(), json!("auto"));
     m.insert("fx_rates".into(), json!({}));
     m
