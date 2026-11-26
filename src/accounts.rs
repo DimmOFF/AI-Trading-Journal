@@ -196,7 +196,6 @@ pub fn account_overview(conn: &Connection, scope: Option<i64>) -> Value {
         .filter_map(|(key, label)| {
             let members: Vec<&Value> = items
                 .iter()
-                .filter(|i| i["currency"].as_str() == currency.as_deref())
                 .filter(|i| {
                     let archived = i["archived"].as_bool().unwrap_or(false);
                     if *key == "archive" {
@@ -209,11 +208,25 @@ pub fn account_overview(conn: &Connection, scope: Option<i64>) -> Value {
             if members.is_empty() {
                 return None;
             }
-            let sum = |k: &str| round_n(members.iter().map(|i| i[k].as_f64().unwrap_or(0.0)).sum(), 2);
+            // A group is listed even when its accounts are not in the main
+            // currency, otherwise those accounts vanish from the sidebar.
+            let first = members[0]["currency"].as_str();
+            let single = members.iter().all(|i| i["currency"].as_str() == first);
+            let group_currency = if single { first } else { currency.as_deref() };
+            let sum = |k: &str| {
+                round_n(
+                    members
+                        .iter()
+                        .filter(|i| i["currency"].as_str() == group_currency)
+                        .map(|i| i[k].as_f64().unwrap_or(0.0))
+                        .sum(),
+                    2,
+                )
+            };
             Some(json!({
                 "key": key,
                 "label": label,
-                "currency": currency,
+                "currency": group_currency,
                 "accounts": members.len(),
                 "balance": sum("balance"),
                 "equity": sum("equity"),
@@ -693,5 +706,26 @@ mod tests {
         let groups = overview["groups"].as_array().unwrap();
         assert!(groups.iter().all(|g| g["key"] != "archive"));
         assert_eq!(groups[0]["accounts"], 2);
+    }
+
+    #[test]
+    fn accounts_in_another_currency_keep_their_group() {
+        let conn = conn();
+        let usd = account(&conn, "1", Some(10_000.0), None, None, None, "static", 0);
+        let other = account(&conn, "2", Some(10_000.0), None, None, None, "static", 0);
+        deal(&conn, usd, 1, now(), 10_000.0);
+        deal(&conn, other, 2, now(), 10_000.0);
+        conn.execute("UPDATE accounts SET currency = 'UST' WHERE id = ?1", [other])
+            .unwrap();
+        patch_account(&conn, usd, json!({"kind": "real"}).as_object().unwrap()).unwrap();
+        patch_account(&conn, other, json!({"kind": null}).as_object().unwrap()).unwrap();
+
+        let overview = account_overview(&conn, None);
+        let groups = overview["groups"].as_array().unwrap();
+        let group = |key: &str| groups.iter().find(|g| g["key"] == key).cloned();
+        assert_eq!(group("real").unwrap()["currency"], "USD");
+        let unclassified = group("unclassified").expect("group must stay listed");
+        assert_eq!(unclassified["accounts"], 1);
+        assert_eq!(unclassified["currency"], "UST");
     }
 }
