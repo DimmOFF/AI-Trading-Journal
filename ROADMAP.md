@@ -42,7 +42,7 @@ desktop + `serve` + `mcp` in one exe.
 
 ## 3. Process and discipline
 
-- [ ] **Position size calculator** — lots from % risk, stop in points, point
+- [x] **Position size calculator** — lots from % risk, stop in points, point
       value. The most requested missing feature. `S`
 - [ ] **Playbook / checklist** — a setup library with entry rules and a
       pre-trade checklist. Today there are only setup tags. `M`

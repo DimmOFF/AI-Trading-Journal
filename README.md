@@ -67,6 +67,9 @@ different:
   breakeven / too few trades), its own equity curve and breakdowns by session,
   weekday, direction, setup, exit type, hold time, emotion and mistake. Broker
   suffixes (`EURUSD.m`, `XAUUSD+`, `#US30`) are merged.
+- **Position size calculator.** On an instrument page: balance, risk % and the
+  stop in points give the lot size, using the broker's tick value for that
+  symbol.
 - **Behaviour flags with a dollar cost.** Revenge trading, overtrading, missing
   or late stops, widened stops, losses beyond 1R, holding losers, early exits,
   sizing up after a loss, losing sessions and weekdays. The dashboard totals the

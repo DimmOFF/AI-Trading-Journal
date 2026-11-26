@@ -71,6 +71,45 @@ pub fn instrument_breakdown(conn: &Connection, f: &TradeFilter) -> Result<Vec<Va
     Ok(out)
 }
 
+/// What the position size calculator needs for this instrument: the value of
+/// one point for one lot from the broker's tick value
+/// (`tick_value * point / tick_size`) and the balance of the selected account.
+fn size_spec(conn: &Connection, canonical: &str, f: &TradeFilter) -> Value {
+    let spec = conn
+        .query_row(
+            "SELECT point, tick_size, tick_value, profit_ccy FROM symbols
+             WHERE canonical = ?1 AND point > 0 AND tick_size > 0 AND tick_value > 0
+               AND (?2 IS NULL OR account_id = ?2)
+             ORDER BY id DESC LIMIT 1",
+            rusqlite::params![canonical, f.account_id],
+            |r| {
+                Ok((
+                    r.get::<_, f64>(0)?,
+                    r.get::<_, f64>(1)?,
+                    r.get::<_, f64>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            },
+        )
+        .ok();
+    let Some((point, tick_size, tick_value, currency)) = spec else {
+        return Value::Null;
+    };
+    let balance = f.account_id.and_then(|id| {
+        conn.query_row("SELECT balance FROM accounts WHERE id = ?1", [id], |r| r.get::<_, Option<f64>>(0))
+            .ok()
+            .flatten()
+    });
+    json!({
+        "point": point,
+        "tick_size": tick_size,
+        "tick_value": tick_value,
+        "point_value": round_n(tick_value * point / tick_size, 4),
+        "currency": currency,
+        "balance": balance,
+    })
+}
+
 pub fn instrument_detail(conn: &Connection, symbol: &str, f: &TradeFilter) -> Result<Value, String> {
     let tz = get_tz(conn);
     let mut f = f.clone();
@@ -95,6 +134,7 @@ pub fn instrument_detail(conn: &Connection, symbol: &str, f: &TradeFilter) -> Re
         "breakdowns": Value::Object(breakdowns),
         "insights": insights_for(&insight_scope, &rows, tz).iter().map(|i| i.to_dict()).collect::<Vec<_>>(),
         "flags": detect(&rows, &settings, tz).iter().map(|fl| fl.to_dict(50)).collect::<Vec<_>>(),
+        "size": size_spec(conn, &instrument, &f),
         "ai": latest_instrument_section(conn, symbol),
     }))
 }
@@ -363,4 +403,51 @@ pub fn dashboard(conn: &Connection, f: &TradeFilter) -> Result<Value, String> {
 #[allow(dead_code)]
 fn _compact(rows: &[TradeRow]) -> Value {
     Value::Object(compact_summary(rows))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn size_spec_reads_the_point_value_of_the_selected_account() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        conn.execute(
+            "INSERT INTO accounts (id, source, login, server, name, currency, utc_offset_sec, created_at, balance)
+             VALUES (1, 'mt5', '1', 'S', 'a', 'USD', 0, '2026-01-01', 5000.0)",
+            [],
+        )
+        .unwrap();
+        // XAUUSD: a 0.01 move is one point and one tick worth $1 on one lot.
+        conn.execute(
+            "INSERT INTO symbols (id, account_id, symbol, canonical, point, tick_size, tick_value, profit_ccy)
+             VALUES (1, 1, 'XAUUSD.m', 'XAUUSD', 0.01, 0.01, 1.0, 'USD')",
+            [],
+        )
+        .unwrap();
+        // A second account with another contract size must not leak in.
+        conn.execute(
+            "INSERT INTO accounts (id, source, login, server, name, currency, utc_offset_sec, created_at, balance)
+             VALUES (2, 'mt5', '2', 'S', 'b', 'USD', 0, '2026-01-01', 9000.0)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO symbols (id, account_id, symbol, canonical, point, tick_size, tick_value, profit_ccy)
+             VALUES (2, 2, 'XAUUSD', 'XAUUSD', 0.01, 0.01, 10.0, 'USD')",
+            [],
+        )
+        .unwrap();
+
+        let f = TradeFilter { account_id: Some(1), ..Default::default() };
+        let size = size_spec(&conn, "XAUUSD", &f);
+        assert_eq!(size["point_value"], 1.0);
+        assert_eq!(size["balance"], 5000.0);
+        assert_eq!(size["currency"], "USD");
+
+        let all = TradeFilter::default();
+        assert_eq!(size_spec(&conn, "XAUUSD", &all)["point_value"], 10.0);
+        assert!(size_spec(&conn, "EURUSD", &all).is_null());
+    }
 }

@@ -389,7 +389,18 @@ export interface InstrumentDetail {
   breakdowns: Record<string, Group[]>
   insights: Insight[]
   flags: Flag[]
+  size: SizeSpec | null
   ai: (InstrumentSection & { report_id: number; report_title: string; created_at: string }) | null
+}
+
+/** What the position size calculator needs: money per point for one lot. */
+export interface SizeSpec {
+  point: number
+  tick_size: number
+  tick_value: number
+  point_value: number
+  currency: string | null
+  balance: number | null
 }
 
 export interface ReportListItem {

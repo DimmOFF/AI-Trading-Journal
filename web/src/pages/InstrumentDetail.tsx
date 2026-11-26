@@ -8,8 +8,9 @@ import { TradeTable } from '../components/TradeTable'
 import { Card, Empty, ErrorBox, InsightRow, PageHeader, PeriodPicker, Pnl, SeverityBadge, Spinner, Stat, VerdictBadge } from '../components/ui'
 import { api } from '../lib/api'
 import { useAccount } from '../lib/account'
-import { dt, minutes, money, pct, pnlClass, ratio, rMult } from '../lib/format'
+import { currency, dt, minutes, money, pct, pnlClass, ratio, rMult } from '../lib/format'
 import { usePeriod } from '../lib/period'
+import type { SizeSpec } from '../lib/types'
 
 const TABS = [
   ['session', 'Session'],
@@ -36,6 +37,55 @@ function AiList({ title, items, tone }: { title: string; items: string[]; tone: 
   )
 }
 
+function PositionSize({ spec }: { spec: SizeSpec }) {
+  const [balance, setBalance] = useState('')
+  const [risk, setRisk] = useState('1')
+  const [stop, setStop] = useState('')
+  const bal = Number(balance) || spec.balance || 0
+  const riskMoney = (bal * (Number(risk) || 0)) / 100
+  const points = Number(stop) || 0
+  const lots = points > 0 && spec.point_value > 0 ? riskMoney / (points * spec.point_value) : null
+  const field =
+    'num mt-1 w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-accent'
+  return (
+    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <label className="text-xs text-muted">
+        Balance
+        <input
+          type="number"
+          min="0"
+          step="any"
+          className={field}
+          value={balance}
+          onChange={(e) => setBalance(e.target.value)}
+          placeholder={spec.balance === null ? '0' : String(spec.balance)}
+        />
+      </label>
+      <label className="text-xs text-muted">
+        Risk, %
+        <input type="number" min="0" step="any" className={field} value={risk} onChange={(e) => setRisk(e.target.value)} />
+      </label>
+      <label className="text-xs text-muted">
+        Stop, points
+        <input
+          type="number"
+          min="0"
+          step="any"
+          className={field}
+          value={stop}
+          onChange={(e) => setStop(e.target.value)}
+          placeholder="0"
+        />
+      </label>
+      <div>
+        <div className="text-xs text-muted">Lots</div>
+        <div className="num mt-1 text-2xl font-semibold text-ink">{lots === null ? '—' : lots.toFixed(2)}</div>
+        <div className="text-[11px] text-muted">{currency(riskMoney, spec.currency ?? 'USD')} at risk</div>
+      </div>
+    </div>
+  )
+}
+
 export function InstrumentDetailPage() {
   const symbol = useParams().symbol!
   const { params, label } = usePeriod()
@@ -58,6 +108,23 @@ export function InstrumentDetailPage() {
       </PageHeader>
       {isLoading && <Spinner />}
       {error && <ErrorBox error={error} />}
+      {data?.size && (
+        <div className="mb-4">
+          <Card
+            title="Position size"
+            action={
+              <span className="text-xs text-muted">
+                {currency(data.size.point_value, data.size.currency ?? 'USD')} per point per lot
+              </span>
+            }
+          >
+            <PositionSize spec={data.size} />
+            <p className="mt-3 text-[11px] text-muted">
+              Lots = balance × risk % ÷ (stop in points × point value). Check the broker's minimum lot and step.
+            </p>
+          </Card>
+        </div>
+      )}
       {data && data.stats.trades === 0 && <Empty title={`No closed ${symbol} trades in this period`} />}
       {data && data.stats.trades > 0 && (
         <div className="space-y-4">
