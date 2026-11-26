@@ -308,6 +308,34 @@ pub fn group_stats(rows: &[TradeRow], by: &str, tz: Tz) -> Result<Vec<Value>, St
     Ok(out)
 }
 
+/// One cell per weekday and hour that has trades, in the display timezone.
+pub fn heatmap(rows: &[TradeRow], tz: Tz) -> Vec<Value> {
+    let mut cells: HashMap<(usize, u32), Vec<&TradeRow>> = HashMap::new();
+    for r in rows {
+        let local = r.open_time.with_timezone(&tz);
+        let key = (local.weekday().num_days_from_monday() as usize, local.hour());
+        cells.entry(key).or_default().push(r);
+    }
+    let mut out: Vec<Value> = cells
+        .into_iter()
+        .map(|((weekday, hour), members)| {
+            let n = members.len();
+            let wins = members.iter().filter(|r| r.is_win()).count();
+            let net: f64 = members.iter().map(|r| r.net_pnl).sum();
+            json!({
+                "weekday": weekday,
+                "hour": hour,
+                "trades": n,
+                "wins": wins,
+                "win_rate": if n > 0 { json!(r(wins as f64 / n as f64, 4)) } else { Value::Null },
+                "net_pnl": r(net, 2),
+            })
+        })
+        .collect();
+    out.sort_by_key(|c| (c["weekday"].as_u64(), c["hour"].as_u64()));
+    out
+}
+
 pub fn equity_curve(rows: &[TradeRow]) -> Vec<Value> {
     let mut total = 0.0;
     rows.iter()
@@ -437,5 +465,26 @@ mod tests {
         let s = summarize(&rows);
         assert_eq!(s["profit_factor"], Value::Null);
         assert_eq!(s["payoff_ratio"], Value::Null);
+    }
+
+    #[test]
+    fn heatmap_buckets_by_local_weekday_and_hour() {
+        use chrono_tz::Europe::Berlin;
+        let mut a = row(1, 10.0);
+        a.open_time = Utc.with_ymd_and_hms(2026, 1, 5, 8, 30, 0).unwrap();
+        let mut b = row(2, -4.0);
+        b.open_time = Utc.with_ymd_and_hms(2026, 1, 5, 8, 45, 0).unwrap();
+        let mut c = row(3, 2.0);
+        c.open_time = Utc.with_ymd_and_hms(2026, 1, 6, 22, 0, 0).unwrap();
+
+        let cells = heatmap(&[a, b, c], Berlin);
+        assert_eq!(cells.len(), 2);
+        assert_eq!(cells[0]["weekday"], 0);
+        assert_eq!(cells[0]["hour"], 9);
+        assert_eq!(cells[0]["trades"], 2);
+        assert_eq!(cells[0]["net_pnl"], 6.0);
+        assert_eq!(cells[0]["win_rate"], 0.5);
+        assert_eq!(cells[1]["weekday"], 1);
+        assert_eq!(cells[1]["hour"], 23);
     }
 }

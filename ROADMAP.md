@@ -26,7 +26,7 @@ desktop + `serve` + `mcp` in one exe.
 
 ## 2. Missing analytics (P1)
 
-- [ ] **Weekday × hour heatmap** — the data is already computed (`weekday`, `hour`
+- [x] **Weekday × hour heatmap** — the data is already computed (`weekday`, `hour`
       in `GROUPINGS`), there is no visualisation. The cheapest visible feature. `S`
 - [ ] **R histogram and result distribution**; underwater/drawdown with recovery
       time and longest DD — today only max DD as a number. `S–M`

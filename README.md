@@ -54,7 +54,7 @@ different:
   stop changes and broker server time (including New York-close DST) are handled.
 - **Dashboard.** Balance, equity, open P&L, win rate, profit factor, expectancy,
   average R and max drawdown with previous-period comparisons; balance curve,
-  daily P&L and breakdowns by instrument and session.
+  daily P&L, breakdowns by instrument and session, and a weekday × hour heatmap.
 - **Calendar.** Every day shaded by result with trade count and win rate, plus
   pre-session plan, post-session review and mood.
 - **Trade journal.** Filters and sorting, R-multiple, holding time, every MT5
@@ -78,7 +78,8 @@ different:
 
 **Dashboard** — balance, equity, win rate, profit factor, expectancy, average R
 and max drawdown with previous-period comparisons, plus the equity curve, daily
-P&L and breakdowns by instrument and session.
+P&L, breakdowns by instrument and session, and a weekday × hour heatmap of net
+P&L.
 
 <img src="docs/screenshots/dashboard.png" alt="Dashboard with balance curve, wins and losses, P&L by instrument and by session" width="100%">
 

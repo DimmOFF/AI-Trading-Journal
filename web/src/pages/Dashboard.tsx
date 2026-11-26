@@ -18,7 +18,7 @@ import {
   TrendingUp,
   Wallet,
 } from 'lucide-react'
-import { useState } from 'react'
+import { Fragment, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { BalanceChart, BreakdownBars, DailyBars, EquityChart, Sparkline, WinRing } from '../components/charts'
 import { Card, Badge, Delta, Empty, ErrorBox, InsightRow, PageHeader, PeriodPicker, Pnl, SeverityBadge, Skeleton, Stat } from '../components/ui'
@@ -26,9 +26,56 @@ import { api } from '../lib/api'
 import { KIND_LABELS, useAccount } from '../lib/account'
 import { ago, currency, dt, minutes, money, pct, pnlClass, ratio, rMult } from '../lib/format'
 import { usePeriod } from '../lib/period'
-import type { AccountRow, Dashboard } from '../lib/types'
+import type { AccountRow, Dashboard, HeatmapCell } from '../lib/types'
 
 const signedRatio = (d: number) => `${d > 0 ? '+' : '−'}${Math.abs(d).toFixed(2)}`
+
+const WEEKDAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+
+function HeatmapCard({ cells }: { cells: HeatmapCell[] }) {
+  const max = Math.max(...cells.map((c) => Math.abs(c.net_pnl)), 1)
+  const cell = (w: number, h: number) => cells.find((c) => c.weekday === w && c.hour === h)
+  return (
+    <Card title="Weekday × hour" icon={Clock}>
+      <div className="overflow-x-auto">
+        <div className="min-w-[600px]">
+          <div className="grid gap-px" style={{ gridTemplateColumns: '2.5rem repeat(24, minmax(0, 1fr))' }}>
+            <span />
+            {Array.from({ length: 24 }, (_, h) => (
+              <span key={h} className="pb-1 text-center text-[10px] text-muted">
+                {h % 3 === 0 ? h : ''}
+              </span>
+            ))}
+            {WEEKDAY_LABELS.map((day, w) => (
+              <Fragment key={day}>
+                <span className="pr-2 text-right text-[11px] leading-5 text-muted">{day}</span>
+                {Array.from({ length: 24 }, (_, h) => {
+                  const c = cell(w, h)
+                  return (
+                    <span
+                      key={h}
+                      className={clsx('h-5 rounded-sm', c ? (c.net_pnl >= 0 ? 'bg-pos' : 'bg-neg') : 'bg-surface-3/50')}
+                      style={c ? { opacity: 0.18 + 0.82 * (Math.abs(c.net_pnl) / max) } : undefined}
+                      title={
+                        c
+                          ? `${day} ${String(h).padStart(2, '0')}:00 · ${c.trades} trades · ${money(c.net_pnl)} · ${pct(c.win_rate)} wins`
+                          : `${day} ${String(h).padStart(2, '0')}:00 · no trades`
+                      }
+                    />
+                  )
+                })}
+              </Fragment>
+            ))}
+          </div>
+          <p className="mt-2 text-[11px] text-muted">
+            Net P&L by open hour in your display timezone. Green is profit, red is loss; darker means larger. Hover a cell for
+            trades and win rate.
+          </p>
+        </div>
+      </div>
+    </Card>
+  )
+}
 
 function DashboardSkeleton() {
   return (
@@ -377,6 +424,8 @@ export function DashboardPage() {
                   </div>
                 </Card>
               </div>
+
+              <HeatmapCard cells={data.heatmap} />
 
               <div className="grid gap-4 lg:grid-cols-3">
                 <Card title="What the numbers say" icon={LineChart}>

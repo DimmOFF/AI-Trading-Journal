@@ -242,6 +242,15 @@ export interface BalancePoint {
   kind: 'open' | 'trade' | 'cash'
 }
 
+export interface HeatmapCell {
+  weekday: number
+  hour: number
+  trades: number
+  wins: number
+  win_rate: number | null
+  net_pnl: number
+}
+
 export interface Dashboard {
   period: { from: string | null; to: string | null }
   account: AccountOverview
@@ -253,6 +262,7 @@ export interface Dashboard {
   daily: DailyPoint[]
   by_instrument: Group[]
   by_session: Group[]
+  heatmap: HeatmapCell[]
   insights: Insight[]
   flags: Flag[]
   open_trades: number
