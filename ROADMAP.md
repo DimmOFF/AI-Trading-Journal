@@ -67,8 +67,9 @@ challenges:
       attempt — what was actually earned on the prop. `M`
 - [x] **Automatic phase transition** challenge1 → challenge2 → proplive when the
       target is hit (`kind` is set by hand today). `S`
-- [ ] **Attempt history** pass/fail and a "breach simulator": "if today were
-      −2%, the challenge would fail". `M`
+- [x] **Breach simulator** — "if today were −2%, the challenge would fail":
+      the daily and drawdown room left after a hypothetical loss. `S`
+- [ ] **Attempt history** pass/fail per phase, kept across promotions. `M`
 
 ## 5. AI / MCP
 

@@ -22,7 +22,7 @@ import {
 import { Fragment, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { BalanceChart, BreakdownBars, DailyBars, EquityChart, Sparkline, UnderwaterChart, WinRing } from '../components/charts'
-import { Card, Badge, Delta, Empty, ErrorBox, InsightRow, PageHeader, PeriodPicker, Pnl, SeverityBadge, Skeleton, Stat } from '../components/ui'
+import { Card, Badge, Delta, Empty, ErrorBox, InsightRow, PageHeader, PeriodPicker, Pnl, SeverityBadge, Skeleton, Stat, compactInputCls } from '../components/ui'
 import { api } from '../lib/api'
 import { KIND_LABELS, useAccount } from '../lib/account'
 import { ago, currency, dt, minutes, money, pct, pnlClass, ratio, rMult } from '../lib/format'
@@ -183,8 +183,15 @@ function AccountHero({ data, className }: { data: Dashboard; className?: string 
 }
 
 function PropPanel({ account }: { account: AccountRow }) {
+  const [stress, setStress] = useState('2')
   const p = account.prop
   if (!p) return null
+  const lossPct = Number(stress)
+  const loss = Number.isFinite(lossPct) && lossPct > 0 ? (lossPct / 100) * p.initial_balance : 0
+  const dailyLeft = p.daily_limit === null ? null : p.daily_limit - (p.daily_used + loss)
+  const ddLeft = p.dd_limit === null ? null : p.dd_limit - (p.dd_used + loss)
+  const dailyFail = dailyLeft !== null && dailyLeft <= 1e-9
+  const ddFail = ddLeft !== null && ddLeft <= 1e-9
   const bars: { label: string; value: number; limit: number; text: string; bar: string; flag: string; tone: 'pos' | 'neg' | 'accent' | 'warn' }[] = []
   if (p.target_amount !== null && p.target_amount > 0) {
     bars.push({
@@ -263,6 +270,25 @@ function PropPanel({ account }: { account: AccountRow }) {
               <div className="mt-1 text-xs text-muted">{b.text}</div>
             </div>
           ))}
+        </div>
+      )}
+      {(p.daily_limit !== null || p.dd_limit !== null) && (
+        <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted">
+          <span>If today loses</span>
+          <input
+            className={clsx(compactInputCls, 'w-14 px-2 py-1 text-xs')}
+            inputMode="decimal"
+            value={stress}
+            onChange={(e) => setStress(e.target.value)}
+            aria-label="Hypothetical loss today in percent"
+          />
+          <span>%:</span>
+          {dailyLeft !== null && (
+            <span className={dailyFail ? 'text-neg' : undefined}>daily {dailyFail ? 'breach' : `${money(dailyLeft)} left`}</span>
+          )}
+          {ddLeft !== null && (
+            <span className={ddFail ? 'text-neg' : undefined}>· max drawdown {ddFail ? 'breach' : `${money(ddLeft)} left`}</span>
+          )}
         </div>
       )}
       {(p.payout !== null || p.attempt_cost !== null) && (

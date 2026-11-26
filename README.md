@@ -92,7 +92,9 @@ different:
   by itself and the new phase starts from the current balance. The consistency
   rule (the best day's share of the phase profit) and a minimum number of
   trading days are tracked over the current phase too. A profit split and the
-  cost of the attempt turn the phase profit into a payout and its ROI.
+  cost of the attempt turn the phase profit into a payout and its ROI, and a
+  simulator shows what a hypothetical loss today would do to the daily and
+  drawdown limits.
 - **AI coach.** Claude Desktop / Claude Code connects through MCP and can read
   the journal, annotate trades, log manual trades, write day notes, set trading
   rules and save reviews. 16 tools and 5 prompts (`weekly_review`,
