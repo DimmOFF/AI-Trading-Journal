@@ -309,7 +309,7 @@ database schema, the CLI, the HTTP API and the behaviour of the screens.
 | Bug fix or internal change with no new feature | **patch** `x.y.Z` |
 | Docs only (`.md`, `docs/`, `LICENSE`): the exe is unchanged | none |
 
-Enable the commit hook once per clone:
+Enable the commit hooks once per clone:
 
 ```bat
 scripts\install-git-hooks.cmd
