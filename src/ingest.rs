@@ -237,6 +237,9 @@ pub fn sync_mt5(cfg: &Config, conn: &Connection, force: bool) -> Result<SyncResu
             result.accounts.push(sync_account(conn, &folder, &data, &mut reader)?);
         }
         reader.commit();
+        if let Err(err) = crate::accounts::advance_challenges(conn) {
+            tracing::warn!("could not advance challenge phases: {err}");
+        }
         if result.accounts.is_empty() {
             result.message =
                 Some("Export folder found but no account files yet. Is the EA running?".into());

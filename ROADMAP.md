@@ -63,7 +63,7 @@ challenges:
       max positions, news/weekend rules — key at FTMO/FundedNext. `M`
 - [ ] **Payouts / profit split and challenge ROI** including the cost of the
       attempt — what was actually earned on the prop. `M`
-- [ ] **Automatic phase transition** challenge1 → challenge2 → proplive when the
+- [x] **Automatic phase transition** challenge1 → challenge2 → proplive when the
       target is hit (`kind` is set by hand today). `S`
 - [ ] **Attempt history** pass/fail and a "breach simulator": "if today were
       −2%, the challenge would fail". `M`

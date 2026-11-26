@@ -349,6 +349,34 @@ pub fn prop_metrics(conn: &Connection, a: &Account, balance: f64, now: DateTime<
     })
 }
 
+/// Move a challenge to its next phase when the profit target is reached.
+/// The next phase starts from the balance at promotion time, so its target
+/// and drawdown are measured from there.
+pub fn advance_challenges(conn: &Connection) -> Result<usize, String> {
+    let mut advanced = 0;
+    for a in visible_accounts(conn) {
+        if a.archived_at.is_some() {
+            continue;
+        }
+        let next = match a.kind.as_deref() {
+            Some("challenge1") => "challenge2",
+            Some("challenge2") => "proplive",
+            _ => continue,
+        };
+        let Some(balance) = a.balance else { continue };
+        if prop_metrics(conn, &a, balance, now())["target_hit"].as_bool() != Some(true) {
+            continue;
+        }
+        conn.execute(
+            "UPDATE accounts SET kind = ?1, initial_balance = ?2 WHERE id = ?3",
+            rusqlite::params![next, balance, a.id],
+        )
+        .map_err(|e| e.to_string())?;
+        advanced += 1;
+    }
+    Ok(advanced)
+}
+
 fn in_list(ids: &[i64]) -> String {
     ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",")
 }
@@ -749,6 +777,28 @@ mod tests {
         let unclassified = group("unclassified").expect("group must stay listed");
         assert_eq!(unclassified["accounts"], 1);
         assert_eq!(unclassified["currency"], "UST");
+    }
+
+    #[test]
+    fn hitting_the_target_advances_the_challenge() {
+        let conn = conn();
+        let id = account(&conn, "1", Some(10_000.0), Some(10.0), None, None, "static", 0);
+        conn.execute("UPDATE accounts SET balance = 11_000.0 WHERE id = ?1", [id]).unwrap();
+
+        assert_eq!(advance_challenges(&conn).unwrap(), 1);
+        let a = get_account(&conn, id).unwrap().unwrap();
+        assert_eq!(a.kind.as_deref(), Some("challenge2"));
+        assert_eq!(a.initial_balance, Some(11_000.0));
+
+        // The next phase starts at zero profit, so it is not promoted again.
+        assert_eq!(advance_challenges(&conn).unwrap(), 0);
+
+        conn.execute("UPDATE accounts SET balance = 12_100.0 WHERE id = ?1", [id]).unwrap();
+        assert_eq!(advance_challenges(&conn).unwrap(), 1);
+        let a = get_account(&conn, id).unwrap().unwrap();
+        assert_eq!(a.kind.as_deref(), Some("proplive"));
+        assert_eq!(a.initial_balance, Some(12_100.0));
+        assert_eq!(advance_challenges(&conn).unwrap(), 0);
     }
 
     #[test]
