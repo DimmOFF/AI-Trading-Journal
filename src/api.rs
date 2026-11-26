@@ -202,6 +202,7 @@ async fn status(State(state): State<AppState>) -> ApiResult {
             .collect();
         let folder = crate::config::discover_mt5_dir(&cfg);
         Ok(json!({
+            "version": env!("CARGO_PKG_VERSION"),
             "mt5_folder": folder.as_ref().map(|p| p.to_string_lossy().to_string()),
             "mt5_folder_exists": folder.as_ref().map(|p| p.is_dir()).unwrap_or(false),
             "accounts": accounts,

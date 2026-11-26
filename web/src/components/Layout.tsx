@@ -20,6 +20,7 @@ const NAV = [
 ]
 
 function Brand() {
+  const { data } = useQuery({ queryKey: ['status'], queryFn: api.status })
   return (
     <Link to="/" className="flex items-center gap-2.5 px-4 py-5 md:px-5">
       <span className="grid size-8 place-items-center rounded-xl bg-gradient-to-br from-accent to-accent-strong shadow-lg shadow-accent/25">
@@ -31,6 +32,7 @@ function Brand() {
         <span className="block text-[15px] font-semibold tracking-tight">Trading Journal</span>
         <span className="block text-[11px] text-muted">MT5 · AI coach</span>
       </span>
+      {data?.version && <span className="num ml-auto self-start text-[10px] text-muted/70">v{data.version}</span>}
     </Link>
   )
 }

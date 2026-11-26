@@ -386,6 +386,7 @@ export interface SyncResult {
 }
 
 export interface Status {
+  version: string
   mt5_folder: string | null
   mt5_folder_exists: boolean
   accounts: Account[]

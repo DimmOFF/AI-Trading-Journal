@@ -1,0 +1,37 @@
+#!/bin/sh
+# Bump the patch version in Cargo.toml and Cargo.lock and include it in this
+# commit, so every commit moves the version the UI and `tj --version` report.
+# Installed with: git config core.hooksPath scripts/git-hooks
+set -eu
+
+cd "$(git rev-parse --show-toplevel)"
+
+ver=$(sed -n 's/^version = "\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' Cargo.toml | head -n 1)
+[ -n "$ver" ] || { echo "version bump: no version line in Cargo.toml" >&2; exit 1; }
+
+major=${ver%%.*}
+rest=${ver#*.}
+minor=${rest%%.*}
+patch=${rest#*.}
+next="$major.$minor.$((patch + 1))"
+
+# Replace the first matching line (Cargo.toml) or the first one after `pkg`
+# (Cargo.lock). Keeps a CR if the file has CRLF endings.
+# shortcut: Git for Windows awk rewrites the file with LF endings; git
+# normalizes line endings on add, so this does not reach the commit.
+bump() {
+  awk -v pkg="$2" -v old="version = \"$ver\"" -v new="version = \"$next\"" '
+    { line = $0; cr = ""
+      if (sub(/\r$/, "", line)) cr = "\r"
+      if (pkg != "" && line == pkg) seen = 1
+      if (!done && (pkg == "" || seen) && line == old) { print new cr; done = 1; next }
+      print $0 }
+  ' "$1" > "$1.tmp"
+  mv "$1.tmp" "$1"
+}
+
+bump Cargo.toml ""
+bump Cargo.lock 'name = "tj"'
+
+git add -- Cargo.toml Cargo.lock
+echo "version $ver -> $next"

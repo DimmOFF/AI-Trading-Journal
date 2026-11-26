@@ -260,6 +260,19 @@ For UI work with hot reload, run `cargo run -- serve` and `npm run dev` in
 time, so rebuild the UI before building the binary; the build script fails with
 a clear message when `web/dist` is missing.
 
+### Versioning
+
+The version lives in `Cargo.toml` and is shown in the sidebar. Enable the
+commit hook once per clone:
+
+```bat
+scripts\install-git-hooks.cmd
+```
+
+Every commit then bumps the patch version (`1.0.0` → `1.0.1`) in `Cargo.toml`
+and `Cargo.lock` and includes it in the same commit. Rebuild the exe to see the
+new number.
+
 ## Roadmap
 
 Planned features and priorities are in [ROADMAP.md](ROADMAP.md).
