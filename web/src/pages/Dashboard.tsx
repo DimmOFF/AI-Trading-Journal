@@ -26,7 +26,7 @@ import { api } from '../lib/api'
 import { KIND_LABELS, useAccount } from '../lib/account'
 import { ago, currency, dt, minutes, money, pct, pnlClass, ratio, rMult } from '../lib/format'
 import { usePeriod } from '../lib/period'
-import type { AccountRow, Dashboard, DrawdownStats, HeatmapCell, HistogramBucket } from '../lib/types'
+import type { AccountRow, Dashboard, DrawdownStats, ExcursionGroup, ExcursionStats, HeatmapCell, HistogramBucket } from '../lib/types'
 
 const signedRatio = (d: number) => `${d > 0 ? '+' : '−'}${Math.abs(d).toFixed(2)}`
 
@@ -355,6 +355,55 @@ function DrawdownCard({ stats }: { stats: DrawdownStats }) {
   )
 }
 
+function ExcursionCard({ stats }: { stats: ExcursionStats }) {
+  const list = (title: string, groups: ExcursionGroup[]) => (
+    <div>
+      <div className="mb-2 text-[11px] font-semibold tracking-wider text-muted uppercase">{title}</div>
+      {groups.length === 0 ? (
+        <p className="text-xs text-muted">Not enough trades with excursion data.</p>
+      ) : (
+        <ul className="space-y-1.5">
+          {groups.map((g) => (
+            <li key={g.key} className="grid grid-cols-[minmax(0,1fr)_3.5rem_4.5rem] items-center gap-2 text-xs">
+              <span className="truncate text-ink-2" title={g.key}>
+                {g.key}
+              </span>
+              <span className="num text-right">{pct(g.capture)}</span>
+              <span className="num text-right text-muted">{g.left_points.toFixed(0)} pts</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+  const metrics = [
+    ['Winners keep', pct(stats.capture)],
+    ['Avg MFE', stats.avg_mfe === null ? '—' : `${stats.avg_mfe.toFixed(0)} pts`],
+    ['Avg MAE', stats.avg_mae === null ? '—' : `${stats.avg_mae.toFixed(0)} pts`],
+    ['Left on the table', `${stats.left_points.toFixed(0)} pts`],
+  ]
+  return (
+    <div>
+      <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {metrics.map(([label, value]) => (
+          <div key={label}>
+            <dt className="text-[11px] text-muted">{label}</dt>
+            <dd className="num mt-0.5 text-sm font-semibold text-ink-2">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <div className="mt-4 grid gap-4 sm:grid-cols-2">
+        {list('By instrument', stats.by_instrument)}
+        {list('By setup', stats.by_setup)}
+      </div>
+      <p className="mt-3 border-t border-border pt-3 text-[11px] text-muted">
+        Capture is the share of the best open move that a winning trade kept. "Left on the table" sums the points a winner
+        gave back from its peak. Points come from MT5 price excursions.
+      </p>
+    </div>
+  )
+}
+
 export function DashboardPage() {
   const { params, label } = usePeriod()
   const { params: accountParams, selected } = useAccount()
@@ -495,6 +544,10 @@ export function DashboardPage() {
                   <DrawdownCard stats={data.drawdown} />
                 </Card>
               </div>
+
+              <Card title="Leaving on the table" icon={Crosshair}>
+                <ExcursionCard stats={data.excursions} />
+              </Card>
 
               <div className="grid gap-4 lg:grid-cols-3">
                 <Card title="What the numbers say" icon={LineChart}>

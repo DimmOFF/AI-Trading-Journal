@@ -271,6 +271,25 @@ export interface DrawdownStats {
   underwater: UnderwaterPoint[]
 }
 
+export interface ExcursionGroup {
+  key: string
+  trades: number
+  capture: number | null
+  avg_mfe: number | null
+  avg_mae: number | null
+  left_points: number
+}
+
+export interface ExcursionStats {
+  trades: number
+  capture: number | null
+  avg_mfe: number | null
+  avg_mae: number | null
+  left_points: number
+  by_instrument: ExcursionGroup[]
+  by_setup: ExcursionGroup[]
+}
+
 export interface Dashboard {
   period: { from: string | null; to: string | null }
   account: AccountOverview
@@ -285,6 +304,7 @@ export interface Dashboard {
   heatmap: HeatmapCell[]
   r_histogram: HistogramBucket[]
   drawdown: DrawdownStats
+  excursions: ExcursionStats
   insights: Insight[]
   flags: Flag[]
   open_trades: number

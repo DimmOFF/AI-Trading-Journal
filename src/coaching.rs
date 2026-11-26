@@ -7,8 +7,8 @@ use serde_json::{json, Map, Value};
 
 use crate::accounts::{account_overview, balance_curve};
 use crate::analytics::{
-    compact_summary, daily_pnl, day_stat_json, drawdown_stats, equity_curve, group_stats, heatmap,
-    instrument_verdict, r_histogram, summarize, TradeRow,
+    compact_summary, daily_pnl, day_stat_json, drawdown_stats, equity_curve, excursion_stats, group_stats,
+    heatmap, instrument_verdict, r_histogram, summarize, TradeRow,
 };
 use crate::behavior::detect;
 use crate::insights::{insights_for, instrument_insights, overall_insights};
@@ -342,6 +342,7 @@ pub fn dashboard(conn: &Connection, f: &TradeFilter) -> Result<Value, String> {
         "heatmap": heatmap(&rows, tz),
         "r_histogram": r_histogram(&rows),
         "drawdown": drawdown_stats(&rows, tz),
+        "excursions": excursion_stats(&rows),
         "insights": overall_insights(&rows, tz, 6).iter().map(|i| i.to_dict()).collect::<Vec<_>>(),
         "flags": detect(&rows, &get_all_settings(conn), tz).iter().take(5).map(|fl| fl.to_dict(10)).collect::<Vec<_>>(),
         "open_trades": open_trades,

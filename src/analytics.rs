@@ -434,6 +434,76 @@ pub fn drawdown_stats(rows: &[TradeRow], tz: Tz) -> Value {
     })
 }
 
+/// What winners kept of their best open move, overall and per instrument/setup.
+/// Points come from the price excursion recorded on each trade.
+pub fn excursion_stats(rows: &[TradeRow]) -> Value {
+    fn summary(members: &[&TradeRow]) -> Map<String, Value> {
+        let mut captures = Vec::new();
+        let mut mfes = Vec::new();
+        let mut maes = Vec::new();
+        let mut left = 0.0;
+        for r in members {
+            if let Some(m) = r.mfe_points {
+                mfes.push(m);
+            }
+            if let Some(m) = r.mae_points {
+                maes.push(m);
+            }
+            if let (Some(p), Some(m)) = (r.points, r.mfe_points) {
+                if r.is_win() && m > 0.0 {
+                    captures.push(p / m);
+                    if m > p {
+                        left += m - p;
+                    }
+                }
+            }
+        }
+        let mut out = Map::new();
+        out.insert("trades".into(), json!(members.len()));
+        out.insert("capture".into(), r_opt(fmean(&captures), 4));
+        out.insert("avg_mfe".into(), r_opt(fmean(&mfes), 1));
+        out.insert("avg_mae".into(), r_opt(fmean(&maes), 1));
+        out.insert("left_points".into(), json!(r(left, 1)));
+        out
+    }
+
+    let mut instruments: HashMap<String, Vec<&TradeRow>> = HashMap::new();
+    let mut setups: HashMap<String, Vec<&TradeRow>> = HashMap::new();
+    for r in rows.iter().filter(|r| r.mfe_points.is_some() || r.mae_points.is_some()) {
+        instruments.entry(r.instrument.clone()).or_default().push(r);
+        setups
+            .entry(r.setup.clone().unwrap_or_else(|| "(untagged)".into()))
+            .or_default()
+            .push(r);
+    }
+    let groups = |map: HashMap<String, Vec<&TradeRow>>| -> Vec<Value> {
+        let mut out: Vec<Value> = map
+            .into_iter()
+            .filter(|(_, members)| members.len() >= 3)
+            .map(|(key, members)| {
+                let mut obj = summary(&members);
+                obj.insert("key".into(), json!(key));
+                Value::Object(obj)
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            b["left_points"]
+                .as_f64()
+                .unwrap_or(0.0)
+                .partial_cmp(&a["left_points"].as_f64().unwrap_or(0.0))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        out.truncate(8);
+        out
+    };
+
+    let all: Vec<&TradeRow> = rows.iter().collect();
+    let mut out = summary(&all);
+    out.insert("by_instrument".into(), json!(groups(instruments)));
+    out.insert("by_setup".into(), json!(groups(setups)));
+    Value::Object(out)
+}
+
 pub fn equity_curve(rows: &[TradeRow]) -> Vec<Value> {
     let mut total = 0.0;
     rows.iter()
@@ -628,5 +698,35 @@ mod tests {
         assert_eq!(d["recovery_days"], 4.0);
         assert_eq!(d["longest_days"], 4.0);
         assert_eq!(d["underwater"].as_array().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn excursion_stats_measure_what_winners_keep() {
+        let mut rows = Vec::new();
+        for (i, (mfe, points)) in [(100.0, 40.0), (50.0, 50.0), (80.0, 30.0)].iter().enumerate() {
+            let mut r = row(i as i64 + 1, *points);
+            r.mfe_points = Some(*mfe);
+            r.mae_points = Some(10.0);
+            r.points = Some(*points);
+            r.setup = Some("breakout".into());
+            rows.push(r);
+        }
+        let mut loser = row(4, -2.0);
+        loser.mfe_points = Some(20.0);
+        loser.mae_points = Some(30.0);
+        loser.points = Some(-10.0);
+        loser.setup = Some("reversal".into());
+        rows.push(loser);
+
+        let s = excursion_stats(&rows);
+        assert_eq!(s["trades"], 4);
+        assert_eq!(s["avg_mfe"], 62.5);
+        assert_eq!(s["avg_mae"], 15.0);
+        assert_eq!(s["left_points"], 110.0);
+        assert!((s["capture"].as_f64().unwrap() - 0.5917).abs() < 1e-4);
+        let by_setup = s["by_setup"].as_array().unwrap();
+        assert_eq!(by_setup.len(), 1);
+        assert_eq!(by_setup[0]["key"], "breakout");
+        assert_eq!(by_setup[0]["trades"], 3);
     }
 }

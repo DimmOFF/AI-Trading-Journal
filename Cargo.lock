@@ -2671,7 +2671,7 @@ dependencies = [
 
 [[package]]
 name = "tj"
-version = "1.0.12"
+version = "1.0.13"
 dependencies = [
  "anyhow",
  "axum",

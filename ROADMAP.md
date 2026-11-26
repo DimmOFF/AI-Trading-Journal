@@ -30,7 +30,7 @@ desktop + `serve` + `mcp` in one exe.
       in `GROUPINGS`), there is no visualisation. The cheapest visible feature. `S`
 - [x] **R histogram and result distribution**; underwater/drawdown with recovery
       time and longest DD — today only max DD as a number. `S–M`
-- [ ] **MFE/MAE aggregates** — the bar exists only on the trade card. A summary of
+- [x] **MFE/MAE aggregates** — the bar exists only on the trade card. A summary of
       "how much I leave on the table" per instrument/setup from
       `position_excursions`. `M`
 - [ ] **Period comparison in the UI** (month over month, setup over setup) —
