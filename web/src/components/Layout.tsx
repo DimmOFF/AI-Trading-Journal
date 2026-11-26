@@ -156,9 +156,6 @@ function AccountsPanel() {
         </div>
       )}
 
-      <div className="pt-2">
-        <AccountStatus />
-      </div>
       <AccountSettingsModal account={editing} onClose={() => setEditing(null)} />
     </div>
   )
@@ -209,6 +206,9 @@ export function Layout({ children }: { children?: ReactNode }) {
         </nav>
         <div className="hidden min-h-0 flex-1 overflow-y-auto px-3 pb-3 md:mt-4 md:block">
           <AccountsPanel />
+        </div>
+        <div className="hidden px-3 pb-3 md:block">
+          <AccountStatus />
         </div>
       </aside>
       <main className="min-w-0 flex-1 overflow-y-auto px-4 py-6 md:px-8 md:py-8">
