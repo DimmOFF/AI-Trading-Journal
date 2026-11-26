@@ -33,7 +33,7 @@ desktop + `serve` + `mcp` in one exe.
 - [x] **MFE/MAE aggregates** — the bar exists only on the trade card. A summary of
       "how much I leave on the table" per instrument/setup from
       `position_excursions`. `M`
-- [ ] **Period comparison in the UI** (month over month, setup over setup) —
+- [x] **Period comparison in the UI** (month over month, setup over setup) —
       `previous_period` is already computed for the coach but not shown. `S`
 - [ ] **Cost of mistakes over a period** in money and as a trend — the flags
       already compute `cost`, only a summary is missing. `S`

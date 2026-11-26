@@ -290,6 +290,7 @@ fn _previous(conn: &Connection, f: &TradeFilter) -> Result<Option<Value>, String
     if let Value::Object(summary) = summarize(&rows) {
         out.extend(summary);
     }
+    out.insert("by_setup".into(), json!(group_stats(&rows, "setup", get_tz(conn))?));
     Ok(Some(Value::Object(out)))
 }
 
@@ -339,6 +340,7 @@ pub fn dashboard(conn: &Connection, f: &TradeFilter) -> Result<Value, String> {
         "daily": daily,
         "by_instrument": group_stats(&rows, "instrument", tz)?,
         "by_session": group_stats(&rows, "session", tz)?,
+        "by_setup": group_stats(&rows, "setup", tz)?,
         "heatmap": heatmap(&rows, tz),
         "r_histogram": r_histogram(&rows),
         "drawdown": drawdown_stats(&rows, tz),

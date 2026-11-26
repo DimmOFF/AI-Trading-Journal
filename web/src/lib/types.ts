@@ -294,13 +294,14 @@ export interface Dashboard {
   period: { from: string | null; to: string | null }
   account: AccountOverview
   balance: BalancePoint[]
-  previous: (Summary & { from: string; to: string }) | null
+  previous: (Summary & { from: string; to: string; by_setup?: Group[] }) | null
   today: { net_pnl: number; trades: number; floating: number }
   summary: Summary
   equity: EquityPoint[]
   daily: DailyPoint[]
   by_instrument: Group[]
   by_session: Group[]
+  by_setup: Group[]
   heatmap: HeatmapCell[]
   r_histogram: HistogramBucket[]
   drawdown: DrawdownStats

@@ -404,6 +404,80 @@ function ExcursionCard({ stats }: { stats: ExcursionStats }) {
   )
 }
 
+function ComparisonCard({ data }: { data: Dashboard }) {
+  const prev = data.previous
+  if (!prev) return null
+  const metrics = [
+    { label: 'Net P&L', cur: data.summary.net_pnl, old: prev.net_pnl, fmt: money },
+    { label: 'Win rate', cur: data.summary.win_rate, old: prev.win_rate, fmt: (v: number | null) => pct(v) },
+    { label: 'Profit factor', cur: data.summary.profit_factor, old: prev.profit_factor, fmt: (v: number | null) => ratio(v) },
+    { label: 'Expectancy', cur: data.summary.expectancy, old: prev.expectancy, fmt: money },
+    { label: 'Avg R', cur: data.summary.avg_r, old: prev.avg_r, fmt: rMult },
+    { label: 'Trades', cur: data.summary.trades, old: prev.trades, fmt: (v: number | null) => String(v ?? '—') },
+  ]
+  const prevSetups = new Map((prev.by_setup ?? []).map((g) => [g.key, g]))
+  const setupKeys = new Set([...data.by_setup.map((g) => g.key), ...prevSetups.keys()])
+  const setups = [...setupKeys]
+    .map((key) => ({
+      key,
+      cur: data.by_setup.find((g) => g.key === key)?.net_pnl ?? 0,
+      old: prevSetups.get(key)?.net_pnl ?? 0,
+    }))
+    .sort((a, b) => Math.abs(b.cur - b.old) - Math.abs(a.cur - a.old))
+    .slice(0, 6)
+
+  return (
+    <div className="grid gap-5 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
+      <div className="overflow-x-auto">
+        <table className="w-full text-xs">
+          <thead>
+            <tr className="text-left text-muted">
+              <th className="pb-2 font-medium">Metric</th>
+              <th className="pb-2 text-right font-medium">This</th>
+              <th className="pb-2 text-right font-medium">Previous</th>
+              <th className="pb-2 text-right font-medium">Change</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {metrics.map((m) => {
+              const change = m.cur === null || m.old === null ? null : m.cur - m.old
+              return (
+                <tr key={m.label}>
+                  <td className="py-1.5 text-ink-2">{m.label}</td>
+                  <td className="num py-1.5 text-right text-ink">{m.fmt(m.cur)}</td>
+                  <td className="num py-1.5 text-right text-muted">{m.fmt(m.old)}</td>
+                  <td className={clsx('num py-1.5 text-right', pnlClass(change))}>{change === null ? '—' : m.fmt(change)}</td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+      <div>
+        <div className="mb-2 text-[11px] font-semibold tracking-wider text-muted uppercase">By setup · net P&L</div>
+        {setups.length === 0 ? (
+          <p className="text-xs text-muted">No tagged setups in either period.</p>
+        ) : (
+          <ul className="space-y-1.5">
+            {setups.map((s) => (
+              <li key={s.key} className="grid grid-cols-[minmax(0,1fr)_4rem_4rem] items-center gap-2 text-xs">
+                <span className="truncate text-ink-2" title={s.key}>
+                  {s.key}
+                </span>
+                <span className="num text-right text-ink">{money(s.cur)}</span>
+                <span className={clsx('num text-right', pnlClass(s.cur - s.old))}>{money(s.cur - s.old)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+        <p className="mt-2 text-[11px] text-muted">
+          This period · change. The previous period has the same length and ends the day before this one.
+        </p>
+      </div>
+    </div>
+  )
+}
+
 export function DashboardPage() {
   const { params, label } = usePeriod()
   const { params: accountParams, selected } = useAccount()
@@ -548,6 +622,20 @@ export function DashboardPage() {
               <Card title="Leaving on the table" icon={Crosshair}>
                 <ExcursionCard stats={data.excursions} />
               </Card>
+
+              {prev && (
+                <Card
+                  title="Compared with the previous period"
+                  icon={Scale}
+                  action={
+                    <span className="text-xs text-muted">
+                      {prev.from} → {prev.to}
+                    </span>
+                  }
+                >
+                  <ComparisonCard data={data} />
+                </Card>
+              )}
 
               <div className="grid gap-4 lg:grid-cols-3">
                 <Card title="What the numbers say" icon={LineChart}>

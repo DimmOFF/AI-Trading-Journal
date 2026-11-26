@@ -56,8 +56,8 @@ different:
   average R and max drawdown with previous-period comparisons; balance curve,
   daily P&L, breakdowns by instrument and session, a weekday × hour heatmap, an
   R-multiple histogram, an underwater curve with recovery and longest drawdown,
-  and MFE/MAE capture per instrument and setup ("what winners leave on the
-  table").
+  MFE/MAE capture per instrument and setup ("what winners leave on the table"),
+  and a side-by-side comparison with the previous period, including per setup.
 - **Calendar.** Every day shaded by result with trade count and win rate, plus
   pre-session plan, post-session review and mood.
 - **Trade journal.** Filters and sorting, R-multiple, holding time, every MT5
@@ -82,8 +82,8 @@ different:
 **Dashboard** — balance, equity, win rate, profit factor, expectancy, average R
 and max drawdown with previous-period comparisons, plus the equity curve, daily
 P&L, breakdowns by instrument and session, a weekday × hour heatmap of net P&L,
-an R-multiple histogram, an underwater drawdown curve, and MFE/MAE capture per
-instrument and setup.
+an R-multiple histogram, an underwater drawdown curve, MFE/MAE capture per
+instrument and setup, and a comparison with the previous period.
 
 <img src="docs/screenshots/dashboard.png" alt="Dashboard with balance curve, wins and losses, P&L by instrument and by session" width="100%">
 
