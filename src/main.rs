@@ -9,6 +9,7 @@ mod behavior;
 mod calendar;
 mod coaching;
 mod config;
+mod csv_import;
 mod db;
 mod desktop;
 mod ea;

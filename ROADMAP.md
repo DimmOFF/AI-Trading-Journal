@@ -15,7 +15,7 @@ desktop + `serve` + `mcp` in one exe.
       in `journal.db` with no way out. `S`
 - [x] **Automatic DB backup** — `VACUUM INTO` on startup + 7-day rotation, plus a
       "save a copy" button in Settings. `S`
-- [ ] **CSV import from other brokers** — MT4 HTML, cTrader, IBKR, Binance/Bybit.
+- [x] **CSV import from other brokers** — MT4 HTML, cTrader, IBKR, Binance/Bybit.
       Even a simple import with column mapping removes the single-broker
       dependency. `M`
 - [ ] **Multi-currency** — `primary_currency` totals only accounts in the main

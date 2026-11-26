@@ -217,6 +217,14 @@ journal tags and notes) or a per-instrument report, for Excel or another
 journal. `GET /api/export/trades.csv` and `GET /api/export/report.csv` accept
 the same filters as the dashboard (`from`, `to`, `account_id`, `instrument`, …).
 
+**Settings → Data → Import CSV** reads a CSV from another broker. Headers are
+matched by common names (`symbol`/`instrument`, `side`/`direction`, entry and
+exit price, volume, open/close time, P&L, commission, stop-loss, take-profit),
+so renaming columns in Excel is enough. Rows land as manual trades and can be
+edited; importing the same file again skips rows already in the journal. A P&L
+column is required unless the symbol's tick value lets the app compute it.
+Times are read in the display timezone.
+
 Environment variables: `TJ_DATA_DIR`, `TJ_MT5_DIR`, `TJ_HOST`, `TJ_PORT`,
 `TJ_WEB_DIST`, `TJ_SYNC_THROTTLE_SECONDS`.
 

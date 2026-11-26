@@ -279,6 +279,33 @@ async fn backup(State(state): State<AppState>) -> ApiResult {
     Ok(Json(json!({"file": path.to_string_lossy()})))
 }
 
+async fn import_trades_route(
+    State(state): State<AppState>,
+    mut multipart: Multipart,
+) -> ApiResult {
+    let mut csv = None;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| ApiError::unprocessable(e.to_string()))?
+    {
+        if field.name() == Some("file") {
+            let bytes = field
+                .bytes()
+                .await
+                .map_err(|e| ApiError::unprocessable(e.to_string()))?;
+            csv = Some(String::from_utf8_lossy(&bytes).into_owned());
+        }
+    }
+    let csv = csv.ok_or_else(|| ApiError::unprocessable("Attach a CSV file in the 'file' field."))?;
+    let value = with_conn(&state, move |conn| {
+        let r = crate::csv_import::import_trades(conn, &csv).map_err(ApiError::unprocessable)?;
+        Ok(json!({"imported": r.imported, "skipped": r.skipped, "errors": r.errors}))
+    })
+    .await?;
+    Ok(Json(value))
+}
+
 async fn read_settings(State(state): State<AppState>) -> ApiResult {
     let value = with_conn(&state, |conn| Ok(get_all_settings(conn))).await?;
     Ok(Json(value))
@@ -984,6 +1011,7 @@ fn api_routes() -> Router<AppState> {
         .route("/accounts/{account_id}", patch(patch_account_route).delete(delete_account_route))
         .route("/sync", post(sync))
         .route("/backup", post(backup))
+        .route("/import/trades", post(import_trades_route))
         .route("/ea/install", post(install_ea))
         .route("/settings", get(read_settings).patch(patch_settings))
         .route("/timezones", get(timezones))

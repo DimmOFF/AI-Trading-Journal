@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Download, RefreshCw, Save, X } from 'lucide-react'
+import { Download, RefreshCw, Save, Upload, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Badge, Button, Card, CopyBlock, ErrorBox, Field, inputCls, PageHeader, Spinner } from '../components/ui'
 import { api } from '../lib/api'
@@ -239,8 +239,13 @@ function TagList({ label, names, onSave }: { label: string; names: string[]; onS
   )
 }
 
-function BackupCard() {
+function DataCard() {
+  const qc = useQueryClient()
   const backup = useMutation({ mutationFn: api.backup })
+  const importCsv = useMutation({
+    mutationFn: api.importTrades,
+    onSuccess: () => qc.invalidateQueries(),
+  })
   return (
     <Card title="Data">
       <div className="space-y-2 text-sm text-ink-2">
@@ -271,6 +276,39 @@ function BackupCard() {
             <Download size={14} /> Report CSV
           </a>
         </div>
+        <div className="space-y-2 border-t border-border pt-3">
+          <p>
+            Import trades from another broker's CSV. They become manual trades, so they can be edited later; rows already in the
+            journal are skipped.
+          </p>
+          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-border bg-surface-2 px-3.5 py-2 text-sm font-medium text-ink transition-colors hover:bg-surface-3">
+            <Upload size={14} /> {importCsv.isPending ? 'Importing…' : 'Import CSV'}
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              className="sr-only"
+              disabled={importCsv.isPending}
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                e.target.value = ''
+                if (file) importCsv.mutate(file)
+              }}
+            />
+          </label>
+          {importCsv.data && (
+            <p className="text-xs text-pos">
+              Imported {importCsv.data.imported}, skipped {importCsv.data.skipped}.
+            </p>
+          )}
+          {importCsv.data && importCsv.data.errors.length > 0 && (
+            <ul className="list-disc pl-5 text-xs text-warn">
+              {importCsv.data.errors.map((err) => (
+                <li key={err}>{err}</li>
+              ))}
+            </ul>
+          )}
+          {importCsv.error && <ErrorBox error={importCsv.error} />}
+        </div>
       </div>
     </Card>
   )
@@ -291,7 +329,7 @@ export function SettingsPage() {
         <div className="space-y-4">
           {settings ? <PreferencesCard settings={settings} /> : <Spinner />}
           {tags && <TagsCard tags={tags} />}
-          <BackupCard />
+          <DataCard />
         </div>
       </div>
     </>

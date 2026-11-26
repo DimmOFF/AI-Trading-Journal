@@ -63,6 +63,11 @@ export const api = {
   deleteAccount: (id: number) => request<{ deleted: number }>('DELETE', `/accounts/${id}`),
   sync: (force = false) => request<SyncResult>('POST', '/sync', undefined, { force }),
   backup: () => request<{ file: string }>('POST', '/backup'),
+  importTrades: (file: File) => {
+    const fd = new FormData()
+    fd.append('file', file)
+    return request<{ imported: number; skipped: number; errors: string[] }>('POST', '/import/trades', fd)
+  },
   installEa: () =>
     request<{ installed: { terminal: string; file: string; compile: string | null }[] }>('POST', '/ea/install'),
   dashboard: (p: Params) => get<Dashboard>('/dashboard', p),
