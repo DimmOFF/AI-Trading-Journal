@@ -1,6 +1,6 @@
 [package]
 name = "tj"
-version = "1.0.11"
+version = "1.0.12"
 edition = "2021"
 description = "AI trading journal: MT5 sync, analytics, web UI and MCP server"
 

@@ -14,7 +14,7 @@ import {
   YAxis,
 } from 'recharts'
 import { abbr, compactMoney, currency, money, pct, rMult } from '../lib/format'
-import type { BalancePoint, DailyPoint, EquityPoint, Group, Summary } from '../lib/types'
+import type { BalancePoint, DailyPoint, EquityPoint, Group, Summary, UnderwaterPoint } from '../lib/types'
 
 const C = {
   accent: '#3987e5',
@@ -132,6 +132,36 @@ export function DailyBars({ data, height = 200 }: { data: DailyPoint[]; height?:
           ))}
         </Bar>
       </BarChart>
+    </ResponsiveContainer>
+  )
+}
+
+/** How far below the running peak the account was, per closed trade. */
+export function UnderwaterChart({ data, height = 180 }: { data: UnderwaterPoint[]; height?: number }) {
+  if (data.length === 0) return <div className="grid h-40 place-items-center text-sm text-muted">No closed trades in this range.</div>
+  const points = data.map((p) => ({ ...p, t: Date.parse(p.time), dd: -p.drawdown }))
+  const { ticks, fmt } = timeAxis(points.map((p) => p.t))
+  return (
+    <ResponsiveContainer width="100%" height={height}>
+      <AreaChart data={points} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+        <CartesianGrid stroke={C.grid} vertical={false} />
+        <XAxis dataKey="t" type="number" scale="time" domain={['dataMin', 'dataMax']} ticks={ticks} tickFormatter={fmt} {...axis} />
+        <YAxis {...axis} axisLine={false} width={52} tickFormatter={(v: number) => compactMoney(v)} />
+        <ReferenceLine y={0} stroke={C.baseline} />
+        <Tooltip
+          cursor={{ stroke: C.muted, strokeDasharray: '3 3' }}
+          content={({ active, payload }) => {
+            const p = active && (payload?.[0]?.payload as (UnderwaterPoint & { t: number }) | undefined)
+            if (!p) return null
+            return (
+              <TipBox title={format(parseISO(p.time), 'd MMM yyyy HH:mm')}>
+                <Row label="Below peak" value={money(p.drawdown)} tone={p.drawdown > 0 ? -1 : 0} />
+              </TipBox>
+            )
+          }}
+        />
+        <Area type="stepAfter" dataKey="dd" baseValue={0} stroke={C.neg} strokeWidth={2} fill={C.neg} fillOpacity={0.2} isAnimationActive={false} />
+      </AreaChart>
     </ResponsiveContainer>
   )
 }

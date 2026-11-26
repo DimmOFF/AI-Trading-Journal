@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, Datelike, Timelike, Utc};
+use chrono::{DateTime, Datelike, Duration, Timelike, Utc};
 use chrono_tz::Tz;
 use serde_json::{json, Map, Value};
 
@@ -336,6 +336,104 @@ pub fn heatmap(rows: &[TradeRow], tz: Tz) -> Vec<Value> {
     out
 }
 
+const R_BUCKETS: [(&str, f64, f64); 8] = [
+    ("< −3R", f64::NEG_INFINITY, -3.0),
+    ("−3…−2R", -3.0, -2.0),
+    ("−2…−1R", -2.0, -1.0),
+    ("−1…0R", -1.0, 0.0),
+    ("0…1R", 0.0, 1.0),
+    ("1…2R", 1.0, 2.0),
+    ("2…3R", 2.0, 3.0),
+    ("≥ 3R", 3.0, f64::INFINITY),
+];
+
+/// How many trades landed in each R-multiple bucket; trades without a stop are left out.
+pub fn r_histogram(rows: &[TradeRow]) -> Vec<Value> {
+    R_BUCKETS
+        .iter()
+        .map(|(key, lo, hi)| {
+            let trades = rows
+                .iter()
+                .filter(|r| r.r_multiple.is_some_and(|v| v >= *lo && v < *hi))
+                .count();
+            json!({"key": key, "trades": trades})
+        })
+        .collect()
+}
+
+/// Underwater curve plus the recovery time of the deepest drawdown and the
+/// longest stretch spent below a peak.
+pub fn drawdown_stats(rows: &[TradeRow], tz: Tz) -> Value {
+    let mut equity = 0.0;
+    let mut peak = 0.0;
+    let mut peak_time: Option<DateTime<Utc>> = None;
+    let mut max_dd = 0.0;
+    let mut max_dd_peak = 0.0;
+    let mut max_dd_peak_time: Option<DateTime<Utc>> = None;
+    let mut max_dd_recovery: Option<DateTime<Utc>> = None;
+    let mut underwater_start: Option<DateTime<Utc>> = None;
+    let mut longest = Duration::zero();
+    let mut longest_from: Option<DateTime<Utc>> = None;
+    let mut longest_to: Option<DateTime<Utc>> = None;
+    let mut underwater = Vec::with_capacity(rows.len());
+
+    for row in rows {
+        equity += row.net_pnl;
+        if equity >= peak {
+            if max_dd_recovery.is_none() && max_dd > 0.0 && equity >= max_dd_peak {
+                max_dd_recovery = Some(row.close_time);
+            }
+            if let Some(start) = underwater_start.take() {
+                let span = row.close_time - start;
+                if span > longest {
+                    longest = span;
+                    longest_from = Some(start);
+                    longest_to = Some(row.close_time);
+                }
+            }
+            peak = equity;
+            peak_time = Some(row.close_time);
+        } else if underwater_start.is_none() {
+            underwater_start = peak_time;
+        }
+        let dd = peak - equity;
+        if dd > max_dd {
+            max_dd = dd;
+            max_dd_peak = peak;
+            max_dd_peak_time = peak_time;
+            max_dd_recovery = None;
+        }
+        underwater.push(json!({
+            "time": crate::util::iso(row.close_time, tz),
+            "drawdown": r(dd, 2),
+        }));
+    }
+
+    // A drawdown still open at the end of the range counts up to the last trade.
+    if let (Some(start), Some(last)) = (underwater_start, rows.last()) {
+        let span = last.close_time - start;
+        if span > longest {
+            longest = span;
+            longest_from = Some(start);
+            longest_to = None;
+        }
+    }
+
+    let days = |span: Duration| r(span.num_seconds() as f64 / 86_400.0, 1);
+    json!({
+        "max_drawdown": r(max_dd, 2),
+        "current_drawdown": r(peak - equity, 2),
+        "recovery_days": match (max_dd_peak_time, max_dd_recovery) {
+            (Some(start), Some(end)) => json!(days(end - start)),
+            _ => Value::Null,
+        },
+        "longest_days": if longest_from.is_some() { json!(days(longest)) } else { Value::Null },
+        "longest_from": longest_from.map(|t| json!(crate::util::iso(t, tz))).unwrap_or(Value::Null),
+        "longest_to": longest_to.map(|t| json!(crate::util::iso(t, tz))).unwrap_or(Value::Null),
+        "underwater": underwater,
+    })
+}
+
 pub fn equity_curve(rows: &[TradeRow]) -> Vec<Value> {
     let mut total = 0.0;
     rows.iter()
@@ -486,5 +584,49 @@ mod tests {
         assert_eq!(cells[0]["win_rate"], 0.5);
         assert_eq!(cells[1]["weekday"], 1);
         assert_eq!(cells[1]["hour"], 23);
+    }
+
+    #[test]
+    fn r_histogram_skips_trades_without_a_stop() {
+        let values = [-3.5, -2.5, -0.5, 0.5, 1.5, 2.5, 3.5];
+        let mut rows: Vec<TradeRow> = values
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                let mut r = row(i as i64 + 1, *v);
+                r.r_multiple = Some(*v);
+                r
+            })
+            .collect();
+        let mut no_stop = row(20, 5.0);
+        no_stop.r_multiple = None;
+        rows.push(no_stop);
+
+        let counts: Vec<i64> = r_histogram(&rows)
+            .iter()
+            .map(|b| b["trades"].as_i64().unwrap())
+            .collect();
+        assert_eq!(counts, vec![1, 1, 0, 1, 1, 1, 1, 1]);
+    }
+
+    #[test]
+    fn drawdown_reports_recovery_and_longest_stretch() {
+        let start = Utc.with_ymd_and_hms(2026, 1, 1, 12, 0, 0).unwrap();
+        let rows: Vec<TradeRow> = [100.0, -40.0, -10.0, 30.0, 30.0]
+            .iter()
+            .enumerate()
+            .map(|(i, net)| {
+                let mut r = row(i as i64 + 1, *net);
+                r.close_time = start + Duration::days(i as i64);
+                r
+            })
+            .collect();
+
+        let d = drawdown_stats(&rows, chrono_tz::UTC);
+        assert_eq!(d["max_drawdown"], 50.0);
+        assert_eq!(d["current_drawdown"], 0.0);
+        assert_eq!(d["recovery_days"], 4.0);
+        assert_eq!(d["longest_days"], 4.0);
+        assert_eq!(d["underwater"].as_array().unwrap().len(), 5);
     }
 }

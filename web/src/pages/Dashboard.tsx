@@ -20,13 +20,13 @@ import {
 } from 'lucide-react'
 import { Fragment, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { BalanceChart, BreakdownBars, DailyBars, EquityChart, Sparkline, WinRing } from '../components/charts'
+import { BalanceChart, BreakdownBars, DailyBars, EquityChart, Sparkline, UnderwaterChart, WinRing } from '../components/charts'
 import { Card, Badge, Delta, Empty, ErrorBox, InsightRow, PageHeader, PeriodPicker, Pnl, SeverityBadge, Skeleton, Stat } from '../components/ui'
 import { api } from '../lib/api'
 import { KIND_LABELS, useAccount } from '../lib/account'
 import { ago, currency, dt, minutes, money, pct, pnlClass, ratio, rMult } from '../lib/format'
 import { usePeriod } from '../lib/period'
-import type { AccountRow, Dashboard, HeatmapCell } from '../lib/types'
+import type { AccountRow, Dashboard, DrawdownStats, HeatmapCell, HistogramBucket } from '../lib/types'
 
 const signedRatio = (d: number) => `${d > 0 ? '+' : '−'}${Math.abs(d).toFixed(2)}`
 
@@ -295,6 +295,66 @@ function WinLossCard({ data }: { data: Dashboard }) {
   )
 }
 
+function RHistogram({ buckets }: { buckets: HistogramBucket[] }) {
+  const max = Math.max(...buckets.map((b) => b.trades), 1)
+  return (
+    <div>
+      <div className="flex items-end gap-1.5" style={{ height: 120 }}>
+        {buckets.map((b, i) => (
+          <div
+            key={b.key}
+            className="flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-1"
+            title={`${b.key}: ${b.trades} trades`}
+          >
+            <span className="num text-[10px] text-muted">{b.trades || ''}</span>
+            <div
+              className={clsx('w-full rounded-t-sm', i < 4 ? 'bg-neg' : 'bg-pos')}
+              style={{ height: `${(b.trades / max) * 90}%` }}
+            />
+          </div>
+        ))}
+      </div>
+      <div className="mt-1 flex gap-1.5">
+        {buckets.map((b) => (
+          <span key={b.key} className="min-w-0 flex-1 truncate text-center text-[10px] text-muted">
+            {b.key}
+          </span>
+        ))}
+      </div>
+      <p className="mt-2 text-[11px] text-muted">
+        Closed trades with a stop, by R multiple. Trades without a stop are not shown.
+      </p>
+    </div>
+  )
+}
+
+function DrawdownCard({ stats }: { stats: DrawdownStats }) {
+  const days = (v: number | null) => (v === null ? '—' : `${v.toFixed(1)} d`)
+  return (
+    <div>
+      <UnderwaterChart data={stats.underwater} height={160} />
+      <dl className="mt-3 grid grid-cols-3 gap-2 border-t border-border pt-3 text-xs">
+        <div>
+          <dt className="text-muted">Max</dt>
+          <dd className="num text-neg">{money(-stats.max_drawdown)}</dd>
+        </div>
+        <div>
+          <dt className="text-muted">Recovered in</dt>
+          <dd className="num">{days(stats.recovery_days)}</dd>
+        </div>
+        <div>
+          <dt className="text-muted">Longest</dt>
+          <dd className="num">{days(stats.longest_days)}</dd>
+        </div>
+      </dl>
+      <p className="mt-2 text-[11px] text-muted">
+        Distance below the running peak per closed trade. "Recovered in" is the time from the peak before the deepest fall
+        back to it.
+      </p>
+    </div>
+  )
+}
+
 export function DashboardPage() {
   const { params, label } = usePeriod()
   const { params: accountParams, selected } = useAccount()
@@ -426,6 +486,15 @@ export function DashboardPage() {
               </div>
 
               <HeatmapCard cells={data.heatmap} />
+
+              <div className="grid gap-4 lg:grid-cols-2">
+                <Card title="R distribution" icon={Layers}>
+                  <RHistogram buckets={data.r_histogram} />
+                </Card>
+                <Card title="Drawdown" icon={TrendingDown}>
+                  <DrawdownCard stats={data.drawdown} />
+                </Card>
+              </div>
 
               <div className="grid gap-4 lg:grid-cols-3">
                 <Card title="What the numbers say" icon={LineChart}>

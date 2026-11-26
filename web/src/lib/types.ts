@@ -251,6 +251,26 @@ export interface HeatmapCell {
   net_pnl: number
 }
 
+export interface HistogramBucket {
+  key: string
+  trades: number
+}
+
+export interface UnderwaterPoint {
+  time: string
+  drawdown: number
+}
+
+export interface DrawdownStats {
+  max_drawdown: number
+  current_drawdown: number
+  recovery_days: number | null
+  longest_days: number | null
+  longest_from: string | null
+  longest_to: string | null
+  underwater: UnderwaterPoint[]
+}
+
 export interface Dashboard {
   period: { from: string | null; to: string | null }
   account: AccountOverview
@@ -263,6 +283,8 @@ export interface Dashboard {
   by_instrument: Group[]
   by_session: Group[]
   heatmap: HeatmapCell[]
+  r_histogram: HistogramBucket[]
+  drawdown: DrawdownStats
   insights: Insight[]
   flags: Flag[]
   open_trades: number
