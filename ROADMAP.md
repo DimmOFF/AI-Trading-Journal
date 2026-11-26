@@ -35,7 +35,7 @@ desktop + `serve` + `mcp` in one exe.
       `position_excursions`. `M`
 - [x] **Period comparison in the UI** (month over month, setup over setup) —
       `previous_period` is already computed for the coach but not shown. `S`
-- [ ] **Cost of mistakes over a period** in money and as a trend — the flags
+- [x] **Cost of mistakes over a period** in money and as a trend — the flags
       already compute `cost`, only a summary is missing. `S`
 - [ ] **Monte Carlo / risk of ruin, R-multiple over time** — nice, but not
       first. `L`

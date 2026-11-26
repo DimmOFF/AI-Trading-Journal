@@ -1,6 +1,6 @@
 //! Behavioural red flags: patterns that usually cost traders money.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{Datelike, Duration};
 use chrono_tz::Tz;
@@ -452,4 +452,116 @@ pub fn detect(rows: &[TradeRow], settings: &Value, tz: Tz) -> Vec<Flag> {
 fn _map_extend(mut m: Map<String, Value>, other: Map<String, Value>) -> Map<String, Value> {
     m.extend(other);
     m
+}
+
+/// Net result of every trade named by a flag, counted once, plus a weekly
+/// trend so the cost of mistakes can be watched over time.
+pub fn mistake_cost(flags: &[Flag], rows: &[TradeRow], tz: Tz) -> Value {
+    let ids: HashSet<i64> = flags.iter().flat_map(|f| f.trade_ids.iter().copied()).collect();
+    let flagged: Vec<&TradeRow> = rows.iter().filter(|r| ids.contains(&r.id)).collect();
+    let net: f64 = flagged.iter().map(|r| r.net_pnl).sum();
+
+    let mut weeks: HashMap<String, f64> = HashMap::new();
+    for r in &flagged {
+        let local = r.close_time.with_timezone(&tz).date_naive();
+        let monday = local - Duration::days(local.weekday().num_days_from_monday() as i64);
+        *weeks.entry(monday.format("%Y-%m-%d").to_string()).or_default() += r.net_pnl;
+    }
+    let mut trend: Vec<Value> = weeks
+        .into_iter()
+        .map(|(date, pnl)| json!({"date": date, "net_pnl": round_n(pnl, 2)}))
+        .collect();
+    trend.sort_by(|a, b| a["date"].as_str().cmp(&b["date"].as_str()));
+
+    let by_flag: Vec<Value> = flags
+        .iter()
+        .filter(|f| !f.trade_ids.is_empty())
+        .map(|f| {
+            json!({
+                "code": f.code,
+                "title": f.title,
+                "count": f.trade_ids.len(),
+                "cost": round_n(f.cost, 2),
+            })
+        })
+        .collect();
+
+    json!({
+        "trades": flagged.len(),
+        "net_pnl": round_n(net, 2),
+        "by_flag": by_flag,
+        "trend": trend,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{DateTime, TimeZone, Utc};
+
+    fn row(id: i64, net: f64, close: DateTime<Utc>) -> TradeRow {
+        TradeRow {
+            id,
+            instrument: "EURUSD".into(),
+            direction: "long".into(),
+            source: "mt5".into(),
+            open_time: close,
+            close_time: close,
+            volume: 1.0,
+            net_pnl: net,
+            entry_price: 1.0,
+            exit_price: None,
+            r_multiple: None,
+            points: None,
+            mfe_points: None,
+            mae_points: None,
+            holding_seconds: None,
+            session: None,
+            close_reason: None,
+            initial_sl: None,
+            final_sl: None,
+            risk_sl: None,
+            sl_source: None,
+            sl_delay_seconds: None,
+            setup: None,
+            emotions: vec![],
+            mistakes: vec![],
+            followed_plan: None,
+            has_notes: false,
+        }
+    }
+
+    fn flag(code: &str, ids: Vec<i64>, cost: f64) -> Flag {
+        Flag {
+            code: code.into(),
+            title: code.into(),
+            severity: "high",
+            description: String::new(),
+            trade_ids: ids,
+            cost,
+            extra: json!({}),
+        }
+    }
+
+    #[test]
+    fn mistake_cost_counts_each_flagged_trade_once() {
+        let day = |d: u32| Utc.with_ymd_and_hms(2026, 1, d, 12, 0, 0).unwrap();
+        let rows = vec![
+            row(1, -10.0, day(5)),
+            row(2, 4.0, day(6)),
+            row(3, -6.0, day(12)),
+            row(4, 99.0, day(13)),
+        ];
+        let flags = vec![flag("a", vec![1, 2], -6.0), flag("b", vec![2, 3], -2.0)];
+
+        let out = mistake_cost(&flags, &rows, chrono_tz::UTC);
+        assert_eq!(out["trades"], 3);
+        assert_eq!(out["net_pnl"], -12.0);
+        let trend = out["trend"].as_array().unwrap();
+        assert_eq!(trend.len(), 2);
+        assert_eq!(trend[0]["date"], "2026-01-05");
+        assert_eq!(trend[0]["net_pnl"], -6.0);
+        assert_eq!(trend[1]["date"], "2026-01-12");
+        assert_eq!(trend[1]["net_pnl"], -6.0);
+    }
 }

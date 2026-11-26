@@ -10,7 +10,7 @@ use crate::analytics::{
     compact_summary, daily_pnl, day_stat_json, drawdown_stats, equity_curve, excursion_stats, group_stats,
     heatmap, instrument_verdict, r_histogram, summarize, TradeRow,
 };
-use crate::behavior::detect;
+use crate::behavior::{detect, mistake_cost};
 use crate::insights::{insights_for, instrument_insights, overall_insights};
 use crate::journal::{day_note_dict, day_notes_between};
 use crate::model::Trade;
@@ -321,6 +321,7 @@ pub fn dashboard(conn: &Connection, f: &TradeFilter) -> Result<Value, String> {
     let today_net: f64 = today_rows.iter().map(|r| r.net_pnl).sum();
     let mut daily: Vec<Value> = daily_pnl(&rows, tz).iter().map(day_stat_json).collect();
     daily.sort_by(|a, b| a["date"].as_str().unwrap_or("").cmp(b["date"].as_str().unwrap_or("")));
+    let flags = detect(&rows, &get_all_settings(conn), tz);
 
     Ok(json!({
         "period": {
@@ -346,7 +347,8 @@ pub fn dashboard(conn: &Connection, f: &TradeFilter) -> Result<Value, String> {
         "drawdown": drawdown_stats(&rows, tz),
         "excursions": excursion_stats(&rows),
         "insights": overall_insights(&rows, tz, 6).iter().map(|i| i.to_dict()).collect::<Vec<_>>(),
-        "flags": detect(&rows, &get_all_settings(conn), tz).iter().take(5).map(|fl| fl.to_dict(10)).collect::<Vec<_>>(),
+        "flags": flags.iter().take(5).map(|fl| fl.to_dict(10)).collect::<Vec<_>>(),
+        "mistake_cost": mistake_cost(&flags, &rows, tz),
         "open_trades": open_trades,
         "latest_report": latest.map(|r| json!({
             "id": r.id,

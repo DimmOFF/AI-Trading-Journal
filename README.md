@@ -69,7 +69,8 @@ different:
   suffixes (`EURUSD.m`, `XAUUSD+`, `#US30`) are merged.
 - **Behaviour flags with a dollar cost.** Revenge trading, overtrading, missing
   or late stops, widened stops, losses beyond 1R, holding losers, early exits,
-  sizing up after a loss, losing sessions and weekdays.
+  sizing up after a loss, losing sessions and weekdays. The dashboard totals the
+  P&L of flagged trades (counted once) and shows its weekly trend.
 - **Prop-firm accounts.** Initial balance, profit target, max drawdown (static
   or trailing), daily drawdown, challenge phases/groups, archive and cash flows.
 - **AI coach.** Claude Desktop / Claude Code connects through MCP and can read

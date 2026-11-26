@@ -290,6 +290,13 @@ export interface ExcursionStats {
   by_setup: ExcursionGroup[]
 }
 
+export interface MistakeCost {
+  trades: number
+  net_pnl: number
+  by_flag: { code: string; title: string; count: number; cost: number }[]
+  trend: { date: string; net_pnl: number }[]
+}
+
 export interface Dashboard {
   period: { from: string | null; to: string | null }
   account: AccountOverview
@@ -308,6 +315,7 @@ export interface Dashboard {
   excursions: ExcursionStats
   insights: Insight[]
   flags: Flag[]
+  mistake_cost: MistakeCost
   open_trades: number
   latest_report: ReportBrief | null
 }

@@ -26,7 +26,7 @@ import { api } from '../lib/api'
 import { KIND_LABELS, useAccount } from '../lib/account'
 import { ago, currency, dt, minutes, money, pct, pnlClass, ratio, rMult } from '../lib/format'
 import { usePeriod } from '../lib/period'
-import type { AccountRow, Dashboard, DrawdownStats, ExcursionGroup, ExcursionStats, HeatmapCell, HistogramBucket } from '../lib/types'
+import type { AccountRow, Dashboard, DrawdownStats, ExcursionGroup, ExcursionStats, HeatmapCell, HistogramBucket, MistakeCost } from '../lib/types'
 
 const signedRatio = (d: number) => `${d > 0 ? '+' : '−'}${Math.abs(d).toFixed(2)}`
 
@@ -478,6 +478,32 @@ function ComparisonCard({ data }: { data: Dashboard }) {
   )
 }
 
+function MistakeSummary({ data }: { data: MistakeCost }) {
+  if (data.trades === 0) return null
+  const max = Math.max(...data.trend.map((p) => Math.abs(p.net_pnl)), 1)
+  return (
+    <div className="mb-3 space-y-2 border-b border-border pb-3">
+      <div className="flex items-baseline justify-between gap-2 text-xs">
+        <span className="text-muted">{data.trades} flagged trades</span>
+        <span className={clsx('num font-semibold', pnlClass(data.net_pnl))}>{money(data.net_pnl)}</span>
+      </div>
+      <div className="flex h-10 items-end gap-1" aria-label="Flagged trade P&L by week">
+        {data.trend.map((p) => (
+          <div
+            key={p.date}
+            title={`Week of ${p.date}: ${money(p.net_pnl)}`}
+            className={clsx('flex-1 rounded-t-sm', p.net_pnl >= 0 ? 'bg-pos' : 'bg-neg')}
+            style={{ height: `${Math.max(6, (Math.abs(p.net_pnl) / max) * 100)}%` }}
+          />
+        ))}
+      </div>
+      <p className="text-[11px] text-muted">
+        Flagged trade P&L by week. A trade is counted once even when several flags name it.
+      </p>
+    </div>
+  )
+}
+
 export function DashboardPage() {
   const { params, label } = usePeriod()
   const { params: accountParams, selected } = useAccount()
@@ -646,6 +672,7 @@ export function DashboardPage() {
                   </ul>
                 </Card>
                 <Card title="Red flags" icon={Flag}>
+                  <MistakeSummary data={data.mistake_cost} />
                   {data.flags.length === 0 ? (
                     <div className="text-sm text-muted">No behavioural red flags in this range.</div>
                   ) : (
