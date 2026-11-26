@@ -9,6 +9,8 @@
 #   docs:, ci:, test:, style:        the exe does not change            -> no bump
 #
 # A version typed in Cargo.toml by hand wins: the hook then leaves it alone.
+# This is a commit-msg hook because pre-commit runs before git writes the
+# message, where COMMIT_EDITMSG still holds the previous commit's text.
 # Installed with: git config core.hooksPath scripts/git-hooks
 set -eu
 
@@ -22,7 +24,7 @@ if [ -n "$head_ver" ] && [ "$head_ver" != "$ver" ]; then
   exit 0
 fi
 
-msg=$(cat "$(git rev-parse --git-dir)/COMMIT_EDITMSG" 2>/dev/null || true)
+msg=$(cat "${1:-$(git rev-parse --git-dir)/COMMIT_EDITMSG}" 2>/dev/null || true)
 subject=$(printf '%s\n' "$msg" | head -n 1)
 
 type=""
