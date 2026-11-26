@@ -1,6 +1,14 @@
 #!/bin/sh
-# Bump the patch version in Cargo.toml and Cargo.lock and include it in this
-# commit, so every commit moves the version the UI and `tj --version` report.
+# Keep the version in Cargo.toml and Cargo.lock moving with the build, by the
+# level Semantic Versioning asks for, taken from the commit subject type
+# (Conventional Commits):
+#
+#   feat: ...                        new, backward compatible feature  -> MINOR
+#   type!: ... / BREAKING CHANGE     incompatible change               -> MAJOR
+#   fix:, perf:, refactor:, chore:, build: and the rest                 -> PATCH
+#   docs:, ci:, test:, style:        the exe does not change            -> no bump
+#
+# A version typed in Cargo.toml by hand wins: the hook then leaves it alone.
 # Installed with: git config core.hooksPath scripts/git-hooks
 set -eu
 
@@ -9,11 +17,40 @@ cd "$(git rev-parse --show-toplevel)"
 ver=$(sed -n 's/^version = "\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' Cargo.toml | head -n 1)
 [ -n "$ver" ] || { echo "version bump: no version line in Cargo.toml" >&2; exit 1; }
 
+head_ver=$(git show HEAD:Cargo.toml 2>/dev/null | sed -n 's/^version = "\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)".*/\1/p' | head -n 1)
+if [ -n "$head_ver" ] && [ "$head_ver" != "$ver" ]; then
+  exit 0
+fi
+
+msg=$(cat "$(git rev-parse --git-dir)/COMMIT_EDITMSG" 2>/dev/null || true)
+subject=$(printf '%s\n' "$msg" | head -n 1)
+
+type=""
+breaking=""
+if printf '%s' "$subject" | grep -Eq '^[A-Za-z]+(\([^)]*\))?!?: '; then
+  type=$(printf '%s' "$subject" | sed 's/[(:!].*//' | tr 'A-Z' 'a-z')
+fi
+case "$subject" in *'!:'*) breaking=1 ;; esac
+case "$msg" in *'BREAKING CHANGE'*) breaking=1 ;; esac
+
 major=${ver%%.*}
 rest=${ver#*.}
 minor=${rest%%.*}
 patch=${rest#*.}
-next="$major.$minor.$((patch + 1))"
+
+if [ -n "$breaking" ]; then
+  next="$((major + 1)).0.0"
+elif [ "$type" = feat ]; then
+  next="$major.$((minor + 1)).0"
+elif [ -z "$type" ]; then
+  next="$major.$minor.$((patch + 1))"
+  echo "version bump: no conventional type in the subject, treating it as a fix (patch)" >&2
+else
+  case "$type" in
+    docs|ci|test|style) exit 0 ;;
+    *) next="$major.$minor.$((patch + 1))" ;;
+  esac
+fi
 
 # Replace the first matching line (Cargo.toml) or the first one after `pkg`
 # (Cargo.lock). Keeps a CR if the file has CRLF endings.

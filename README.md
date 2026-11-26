@@ -73,6 +73,8 @@ different:
   P&L of flagged trades (counted once) and shows its weekly trend.
 - **Prop-firm accounts.** Initial balance, profit target, max drawdown (static
   or trailing), daily drawdown, challenge phases/groups, archive and cash flows.
+  When a challenge hits its target during a sync, it moves on to the next phase
+  by itself and the new phase starts from the current balance.
 - **AI coach.** Claude Desktop / Claude Code connects through MCP and can read
   the journal, annotate trades, log manual trades, write day notes, set trading
   rules and save reviews. 16 tools and 5 prompts (`weekly_review`,
@@ -295,16 +297,30 @@ a clear message when `web/dist` is missing.
 
 ### Versioning
 
-The version lives in `Cargo.toml` and is shown in the sidebar. Enable the
-commit hook once per clone:
+The version lives in `Cargo.toml` and is shown in the sidebar and by
+`/api/status`. It follows [Semantic Versioning](https://semver.org/): for an
+app the public API is what a user already relies on — the data folder and
+database schema, the CLI, the HTTP API and the behaviour of the screens.
+
+| Change | Bump |
+| --- | --- |
+| Incompatible: old data or settings stop working, a route or command changes meaning | **major** `X.0.0` |
+| New feature; existing data and calls keep working | **minor** `x.Y.0` |
+| Bug fix or internal change with no new feature | **patch** `x.y.Z` |
+| Docs, CI, tests, formatting: the exe is unchanged | none |
+
+Enable the commit hook once per clone:
 
 ```bat
 scripts\install-git-hooks.cmd
 ```
 
-Every commit then bumps the patch version (`1.0.0` → `1.0.1`) in `Cargo.toml`
-and `Cargo.lock` and includes it in the same commit. Rebuild the exe to see the
-new number.
+The hook reads the [Conventional Commits](https://www.conventionalcommits.org/)
+type from the commit subject (`feat:`, `fix:`, `docs:`…) and bumps
+`Cargo.toml` and `Cargo.lock` by the level above in the same commit. `!` after
+the type or a `BREAKING CHANGE:` footer makes it a major bump. A version set in
+`Cargo.toml` by hand wins — the hook then leaves both files alone. Rebuild the
+exe to see the new number.
 
 ## Roadmap
 
