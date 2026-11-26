@@ -25,6 +25,8 @@ export function AccountSettingsModal({ account, onClose }: { account: AccountRow
   const [dailyDd, setDailyDd] = useState('')
   const [consistency, setConsistency] = useState('')
   const [minDays, setMinDays] = useState('')
+  const [split, setSplit] = useState('')
+  const [cost, setCost] = useState('')
   const [mode, setMode] = useState<'static' | 'trailing'>('static')
   const [archived, setArchived] = useState(false)
   const [confirm, setConfirm] = useState('')
@@ -39,6 +41,8 @@ export function AccountSettingsModal({ account, onClose }: { account: AccountRow
     setDailyDd(account.daily_dd_pct === null ? '' : String(account.daily_dd_pct))
     setConsistency(account.consistency_pct === null ? '' : String(account.consistency_pct))
     setMinDays(account.min_days === null ? '' : String(account.min_days))
+    setSplit(account.profit_split_pct === null ? '' : String(account.profit_split_pct))
+    setCost(account.challenge_cost === null ? '' : String(account.challenge_cost))
     setMode(account.dd_mode ?? 'static')
     setArchived(account.archived)
     setConfirm('')
@@ -55,6 +59,8 @@ export function AccountSettingsModal({ account, onClose }: { account: AccountRow
         daily_dd_pct: numOrNull(dailyDd),
         consistency_pct: numOrNull(consistency),
         min_days: numOrNull(minDays),
+        profit_split_pct: numOrNull(split),
+        challenge_cost: numOrNull(cost),
         dd_mode: mode,
         archived,
       }),
@@ -120,6 +126,12 @@ export function AccountSettingsModal({ account, onClose }: { account: AccountRow
             </Field>
             <Field label="Min trading days" hint="Days with at least one closed trade in the phase.">
               <input className={inputCls} inputMode="numeric" value={minDays} onChange={(e) => setMinDays(e.target.value)} />
+            </Field>
+            <Field label="Profit split %" hint="The share of the profit the trader keeps. Empty turns the payout off.">
+              <input className={inputCls} inputMode="decimal" value={split} onChange={(e) => setSplit(e.target.value)} />
+            </Field>
+            <Field label="Attempt cost" hint="The fee paid for this attempt, in the account currency.">
+              <input className={inputCls} inputMode="decimal" value={cost} onChange={(e) => setCost(e.target.value)} />
             </Field>
           </div>
 

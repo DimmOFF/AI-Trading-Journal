@@ -148,6 +148,8 @@ pub fn account_overview(conn: &Connection, scope: Option<i64>) -> Value {
             "dd_mode": a.dd_mode.as_deref(),
             "consistency_pct": a.consistency_pct,
             "min_days": a.min_days,
+            "profit_split_pct": a.profit_split_pct,
+            "challenge_cost": a.challenge_cost,
             "archived": a.archived_at.is_some(),
             "balance": round_n(balance, 2),
             "equity": round_n(equity, 2),
@@ -329,6 +331,15 @@ pub fn prop_metrics(conn: &Connection, a: &Account, balance: f64, now: DateTime<
     let daily_remaining = daily_limit.map(|l| l - daily_used);
     let daily_breached = daily_limit.map(|l| daily_used >= l - 1e-9);
 
+    // The trader's share of the profit, less what the attempt cost: the money
+    // actually earned on the prop. A losing phase pays nothing, so the fee is
+    // all there is to lose.
+    let payout = a.profit_split_pct.map(|p| profit.max(0.0) * p / 100.0);
+    let attempt_roi = match (payout, a.challenge_cost) {
+        (Some(p), Some(c)) if c > 0.0 => Some((p - c) / c),
+        _ => None,
+    };
+
     // Consistency and trading days count the closed trades of this phase: from
     // the last promotion when there was one, otherwise the whole history.
     let mut by_day: HashMap<chrono::NaiveDate, f64> = HashMap::new();
@@ -382,6 +393,9 @@ pub fn prop_metrics(conn: &Connection, a: &Account, balance: f64, now: DateTime<
         "trading_days": trading_days,
         "min_days": a.min_days,
         "min_days_met": a.min_days.map(|m| trading_days >= m),
+        "payout": payout.map(|v| round_n(v, 2)),
+        "attempt_cost": a.challenge_cost,
+        "attempt_roi": attempt_roi.map(|v| round_n(v, 4)),
     })
 }
 
@@ -568,6 +582,8 @@ pub fn patch_account(conn: &Connection, id: i64, body: &Map<String, Value>) -> R
     let daily_dd_pct = patch_number(body, "daily_dd_pct", a.daily_dd_pct)?;
     let consistency_pct = patch_number(body, "consistency_pct", a.consistency_pct)?;
     let min_days = patch_number(body, "min_days", a.min_days.map(|v| v as f64))?.map(|v| v.max(0.0) as i64);
+    let profit_split_pct = patch_number(body, "profit_split_pct", a.profit_split_pct)?;
+    let challenge_cost = patch_number(body, "challenge_cost", a.challenge_cost)?;
     let archived_at = match body.get("archived") {
         None => a.archived_at,
         Some(Value::Bool(true)) => Some(now()),
@@ -579,6 +595,7 @@ pub fn patch_account(conn: &Connection, id: i64, body: &Map<String, Value>) -> R
         "UPDATE accounts SET kind = :kind, challenge = :challenge, initial_balance = :initial_balance,
             target_pct = :target_pct, max_dd_pct = :max_dd_pct, daily_dd_pct = :daily_dd_pct,
             consistency_pct = :consistency_pct, min_days = :min_days,
+            profit_split_pct = :profit_split_pct, challenge_cost = :challenge_cost,
             dd_mode = :dd_mode, archived_at = :archived_at
          WHERE id = :id",
         named_params! {
@@ -590,6 +607,8 @@ pub fn patch_account(conn: &Connection, id: i64, body: &Map<String, Value>) -> R
             ":daily_dd_pct": daily_dd_pct,
             ":consistency_pct": consistency_pct,
             ":min_days": min_days,
+            ":profit_split_pct": profit_split_pct,
+            ":challenge_cost": challenge_cost,
             ":dd_mode": dd_mode,
             ":archived_at": db_dt_opt(archived_at),
             ":id": id,
@@ -762,6 +781,28 @@ mod tests {
         let m = prop_metrics(&conn, &a, 11_000.0, now);
         assert_eq!(m["trading_days"], 1);
         assert_eq!(m["consistency"], 1.0);
+    }
+
+    #[test]
+    fn payout_and_attempt_roi_use_the_split_and_the_fee() {
+        let conn = conn();
+        let now = Utc.with_ymd_and_hms(2026, 11, 25, 12, 0, 0).unwrap();
+        let id = account(&conn, "1", Some(10_000.0), Some(10.0), Some(5.0), Some(2.0), "static", 0);
+        deal(&conn, id, 1, now - Duration::days(2), 10_000.0);
+        closed_trade(&conn, id, 1, now - Duration::days(1), 2_000.0);
+        patch_account(&conn, id, json!({"profit_split_pct": 80.0, "challenge_cost": 500.0}).as_object().unwrap())
+            .unwrap();
+
+        let a = get_account(&conn, id).unwrap().unwrap();
+        let m = prop_metrics(&conn, &a, 12_000.0, now);
+        assert_eq!(m["payout"], 1_600.0);
+        assert_eq!(m["attempt_cost"], 500.0);
+        assert_eq!(m["attempt_roi"], 2.2);
+
+        // A losing phase pays nothing, so the fee is the whole loss.
+        let m = prop_metrics(&conn, &a, 9_500.0, now);
+        assert_eq!(m["payout"], 0.0);
+        assert_eq!(m["attempt_roi"], -1.0);
     }
 
     #[test]

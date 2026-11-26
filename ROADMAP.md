@@ -63,7 +63,7 @@ challenges:
       days, measured over the current phase. `M`
 - [ ] **More prop rules** — max positions, news and weekend rules; the news rule
       needs a feed. `M`
-- [ ] **Payouts / profit split and challenge ROI** including the cost of the
+- [x] **Payouts / profit split and challenge ROI** including the cost of the
       attempt — what was actually earned on the prop. `M`
 - [x] **Automatic phase transition** challenge1 → challenge2 → proplive when the
       target is hit (`kind` is set by hand today). `S`

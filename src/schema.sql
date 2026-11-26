@@ -30,6 +30,8 @@ CREATE TABLE IF NOT EXISTS accounts (
     consistency_pct FLOAT,
     min_days INTEGER,
     phase_started_at DATETIME,
+    profit_split_pct FLOAT,
+    challenge_cost FLOAT,
     PRIMARY KEY (id),
     CONSTRAINT uq_accounts_source_login_server UNIQUE (source, login, server)
 );

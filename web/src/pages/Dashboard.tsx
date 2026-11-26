@@ -229,7 +229,7 @@ function PropPanel({ account }: { account: AccountRow }) {
           ? `No profit yet · max ${pct(p.consistency_limit)} from one day`
           : `${pct(p.consistency)} from the best day · max ${pct(p.consistency_limit)}`,
       bar: p.consistency_breached ? 'bg-neg' : 'bg-accent',
-      flag: p.consistency_breached ? 'Breached' : 'OK',
+      flag: p.consistency === null ? '—' : p.consistency_breached ? 'Breached' : 'OK',
       tone: p.consistency_breached ? 'neg' : 'accent',
     })
   }
@@ -263,6 +263,19 @@ function PropPanel({ account }: { account: AccountRow }) {
               <div className="mt-1 text-xs text-muted">{b.text}</div>
             </div>
           ))}
+        </div>
+      )}
+      {(p.payout !== null || p.attempt_cost !== null) && (
+        <div className="mt-3 border-t border-border pt-3 text-xs text-muted">
+          Payout {p.payout === null ? '—' : currency(p.payout, account.currency)}
+          {p.attempt_cost !== null && <> · fee {currency(p.attempt_cost, account.currency)}</>}
+          {p.attempt_roi !== null && (
+            <>
+              {' '}
+              · ROI {p.attempt_roi > 0 ? '+' : ''}
+              {pct(p.attempt_roi)}
+            </>
+          )}
         </div>
       )}
       <div className="mt-3 border-t border-border pt-3 text-xs text-muted">

@@ -213,6 +213,8 @@ fn migrate(conn: &Conn) -> Result<()> {
         ("accounts", "consistency_pct", "FLOAT"),
         ("accounts", "min_days", "INTEGER"),
         ("accounts", "phase_started_at", "DATETIME"),
+        ("accounts", "profit_split_pct", "FLOAT"),
+        ("accounts", "challenge_cost", "FLOAT"),
     ] {
         if !has_column(conn, table, column)? {
             conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))?;

@@ -201,6 +201,9 @@ export interface PropMetrics {
   trading_days: number
   min_days: number | null
   min_days_met: boolean | null
+  payout: number | null
+  attempt_cost: number | null
+  attempt_roi: number | null
 }
 
 export interface AccountRow extends AccountMoney {
@@ -220,6 +223,8 @@ export interface AccountRow extends AccountMoney {
   dd_mode: 'static' | 'trailing' | null
   consistency_pct: number | null
   min_days: number | null
+  profit_split_pct: number | null
+  challenge_cost: number | null
   archived: boolean
   closed_trades: number
   prop: PropMetrics | null

@@ -171,6 +171,8 @@ pub struct Account {
     pub consistency_pct: Option<f64>,
     pub min_days: Option<i64>,
     pub phase_started_at: Option<DateTime<Utc>>,
+    pub profit_split_pct: Option<f64>,
+    pub challenge_cost: Option<f64>,
 }
 
 impl Account {
@@ -204,6 +206,8 @@ impl Account {
             consistency_pct: row.get("consistency_pct")?,
             min_days: row.get("min_days")?,
             phase_started_at: dt(row, "phase_started_at")?,
+            profit_split_pct: row.get("profit_split_pct")?,
+            challenge_cost: row.get("challenge_cost")?,
         })
     }
 }
