@@ -40,13 +40,21 @@ function Brand() {
 function AccountStatus() {
   const qc = useQueryClient()
   const { data } = useQuery({ queryKey: ['status'], queryFn: api.status, refetchInterval: 15_000 })
+  const { current, data: overview } = useAccount()
   const sync = useMutation({ mutationFn: () => api.sync(), onSuccess: () => qc.invalidateQueries() })
   const mt5 = data?.accounts.filter((a) => a.source === 'mt5') ?? []
   const seen = mt5.map((a) => a.ea_seen_at).filter(Boolean).sort().at(-1) ?? null
   const live = seen !== null && Date.now() - new Date(seen).getTime() < 3 * 60_000
   const label = !data ? 'Checking…' : !data.mt5_folder_exists ? 'MT5 not connected' : live ? 'MT5 live' : mt5.length ? 'EA idle' : 'Waiting for EA'
+  const money = current ?? overview?.total ?? null
   return (
     <div className="rounded-2xl border border-border bg-gradient-to-b from-surface-2/80 to-surface p-3.5 text-xs shadow-[inset_0_1px_0_0_rgb(255_255_255/0.04)]">
+      {money && (
+        <div className="mb-3">
+          <div className="text-[11px] text-muted">Balance</div>
+          <div className="num text-lg font-semibold tracking-tight">{currency(money.balance, money.currency)}</div>
+        </div>
+      )}
       <div className="flex items-center gap-2">
         <span className="relative flex size-2">
           {live && <span className="absolute inline-flex size-full animate-ping rounded-full bg-pos opacity-60" />}
