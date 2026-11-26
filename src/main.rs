@@ -16,6 +16,7 @@ mod ingest;
 mod insights;
 mod instruments;
 mod journal;
+mod logging;
 mod mcp;
 mod model;
 mod position;
@@ -68,11 +69,9 @@ enum Command {
 
 fn main() -> Result<()> {
     attach_parent_console();
-    // stderr only: `tj mcp` uses stdout for the JSON-RPC stream.
-    tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::INFO)
-        .with_writer(std::io::stderr)
-        .init();
+    // stderr plus `<data>/logs/trading-journal.log`; stdout stays free for `tj mcp`.
+    logging::init(&Config::from_env().data_dir);
+    tracing::info!("TradingJournal {} starting", env!("CARGO_PKG_VERSION"));
 
     match run() {
         Ok(()) => Ok(()),

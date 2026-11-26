@@ -90,7 +90,7 @@ challenges:
 
 ## 7. Engineering (P0, but invisible)
 
-- [ ] **Logs to a file** — today stderr only, and in a GUI build it goes nowhere;
+- [x] **Logs to a file** — today stderr only, and in a GUI build it goes nowhere;
       a crash on someone else's machine leaves nothing. `S`
 - [ ] **CI** — `cargo test` + `clippy` + `npm run build` on every push. `S`
 - [ ] **Versioned migrations** (`user_version`) instead of idempotent `ALTER`s in
