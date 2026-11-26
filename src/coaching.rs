@@ -409,6 +409,35 @@ fn week_progress(
     }))
 }
 
+/// Sync health for the dashboard: hours since any MT5 account last reported
+/// (the latest one wins, since one terminal can serve several accounts) and
+/// closed trades from the last 30 days with no journal entry.
+fn sync_health(conn: &Connection, f: &TradeFilter) -> Value {
+    let silent_hours: Option<f64> = conn
+        .query_row(
+            "SELECT (julianday('now') - julianday(MAX(ea_seen_at))) * 24 FROM accounts
+             WHERE source = 'mt5' AND ea_seen_at IS NOT NULL AND (?1 IS NULL OR id = ?1)",
+            [f.account_id],
+            |r| r.get(0),
+        )
+        .ok()
+        .flatten();
+    let unnoted: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM trades t LEFT JOIN trade_journal j ON j.trade_id = t.id
+             WHERE t.status = 'closed' AND j.trade_id IS NULL
+               AND t.close_time >= datetime('now', '-30 days')
+               AND (?1 IS NULL OR t.account_id = ?1)",
+            [f.account_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    json!({
+        "ea_silent_hours": silent_hours.map(|h| round_n(h.max(0.0), 1)),
+        "unnoted_trades": unnoted,
+    })
+}
+
 pub fn dashboard(conn: &Connection, f: &TradeFilter) -> Result<Value, String> {
     let tz = get_tz(conn);
     let rows = load_rows(conn, Some(f))?;
@@ -455,6 +484,7 @@ pub fn dashboard(conn: &Connection, f: &TradeFilter) -> Result<Value, String> {
         "previous": _previous(conn, f)?,
         "today": today,
         "week": week_progress(conn, f, balance, &settings)?,
+        "health": sync_health(conn, f),
         "summary": summarize(&rows),
         "equity": equity_curve(&rows),
         "daily": daily,
@@ -563,6 +593,35 @@ mod tests {
         assert_eq!(note_streak(&days(&[1, 2]), today), 2);
         assert_eq!(note_streak(&days(&[2, 3]), today), 0);
         assert_eq!(note_streak(&days(&[]), today), 0);
+    }
+
+    #[test]
+    fn sync_health_counts_silent_hours_and_unnoted_trades() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        conn.execute(
+            "INSERT INTO accounts (id, source, name, currency, utc_offset_sec, created_at, ea_seen_at)
+             VALUES (1, 'mt5', 'a', 'USD', 0, '2026-01-01', datetime('now', '-5 hours'))",
+            [],
+        )
+        .unwrap();
+        let trade = "INSERT INTO trades (id, account_id, source, leg, symbol, instrument, direction, status, volume,
+             open_time, close_time, entry_price, commission, swap, gross_pnl, net_pnl, created_at, updated_at)
+             VALUES (?1, 1, 'mt5', 0, 'EURUSD', 'EURUSD', 'long', 'closed', 1.0,
+             datetime('now', '-1 day'), datetime('now', '-1 day'), 1.0, 0, 0, -10, -10, datetime('now'), datetime('now'))";
+        conn.execute(trade, [1]).unwrap();
+        conn.execute(trade, [2]).unwrap();
+        conn.execute(
+            "INSERT INTO trade_journal (trade_id, emotions, mistakes, updated_at)
+             VALUES (1, '[]', '[]', datetime('now'))",
+            [],
+        )
+        .unwrap();
+
+        let health = sync_health(&conn, &TradeFilter::default());
+        let hours = health["ea_silent_hours"].as_f64().unwrap();
+        assert!((4.9..=5.1).contains(&hours), "hours {hours}");
+        assert_eq!(health["unnoted_trades"], 1);
     }
 
     #[test]

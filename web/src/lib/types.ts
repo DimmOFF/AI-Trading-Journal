@@ -322,6 +322,10 @@ export interface Dashboard {
     min_avg_r: number
     note_streak: number
   }
+  health: {
+    ea_silent_hours: number | null
+    unnoted_trades: number
+  }
   summary: Summary
   equity: EquityPoint[]
   daily: DailyPoint[]

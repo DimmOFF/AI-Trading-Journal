@@ -51,7 +51,7 @@ desktop + `serve` + `mcp` in one exe.
       limit reached". `S`
 - [x] **Goals and progress** — weekly target, min R, trade count, habits /
       streak. `M`
-- [ ] **Sync health alerts** — `ea_seen_at` already exists: warn "EA silent for 3
+- [x] **Sync health alerts** — `ea_seen_at` already exists: warn "EA silent for 3
       hours", "5 trades without notes". `S`
 
 ## 4. Prop trading: the unfinished half (P1)

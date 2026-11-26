@@ -580,6 +580,34 @@ function GoalsCard({ week }: { week: Dashboard['week'] }) {
   )
 }
 
+function HealthBanner({ health }: { health: Dashboard['health'] }) {
+  const silent = health.ea_silent_hours !== null && health.ea_silent_hours > 3
+  const unnoted = health.unnoted_trades >= 5
+  if (!silent && !unnoted) return null
+  return (
+    <div className="flex items-start gap-2 rounded-xl border border-warn/30 bg-warn/10 px-3 py-2 text-sm text-ink">
+      <AlertTriangle size={16} className="mt-0.5 shrink-0 text-warn" aria-hidden />
+      <div className="space-y-1">
+        {silent && (
+          <p>
+            The EA has not reported for {Math.round(health.ea_silent_hours ?? 0)} hours, so recent trades may be missing. Check
+            that MT5 is running.
+          </p>
+        )}
+        {unnoted && (
+          <p>
+            {health.unnoted_trades} closed trades from the last 30 days have no journal entry.{' '}
+            <Link to="/trades" className="text-accent hover:underline">
+              Review them
+            </Link>
+            .
+          </p>
+        )}
+      </div>
+    </div>
+  )
+}
+
 export function DashboardPage() {
   const { params, label } = usePeriod()
   const { params: accountParams, selected } = useAccount()
@@ -613,6 +641,7 @@ export function DashboardPage() {
       {data && s && (
         <div className="space-y-4">
           <LimitsBanner today={data.today} />
+          <HealthBanner health={data.health} />
           <div className="grid gap-4 lg:grid-cols-3">
             <AccountHero data={data} className="lg:col-span-2" />
             <WinLossCard data={data} />
