@@ -130,13 +130,33 @@ function SessionsEditor({ value, onChange }: { value: SessionDef[]; onChange: (v
   )
 }
 
+function ratesText(rates: Record<string, number>): string {
+  return Object.entries(rates ?? {})
+    .map(([code, rate]) => `${code}=${rate}`)
+    .join('\n')
+}
+
+function parseRates(text: string): Record<string, number> {
+  return Object.fromEntries(
+    text
+      .split('\n')
+      .map((line) => line.split(/[=:\s]+/).filter(Boolean))
+      .filter((parts) => parts.length >= 2 && Number(parts[1]) > 0)
+      .map(([code, rate]) => [code.toUpperCase(), Number(rate)]),
+  )
+}
+
 function PreferencesCard({ settings }: { settings: Settings }) {
   const qc = useQueryClient()
   const [s, setS] = useState(settings)
-  useEffect(() => setS(settings), [settings])
+  const [rates, setRates] = useState(() => ratesText(settings.fx_rates))
+  useEffect(() => {
+    setS(settings)
+    setRates(ratesText(settings.fx_rates))
+  }, [settings])
   const { data: zones } = useQuery({ queryKey: ['timezones'], queryFn: api.timezones, staleTime: Infinity })
   const save = useMutation({
-    mutationFn: () => api.patchSettings(s),
+    mutationFn: () => api.patchSettings({ ...s, fx_rates: parseRates(rates) }),
     onSuccess: (data) => {
       qc.setQueryData(['settings'], data)
       qc.invalidateQueries()
@@ -176,6 +196,18 @@ function PreferencesCard({ settings }: { settings: Settings }) {
             <input type="number" className={inputCls} value={Math.round(s.early_exit_capture * 100)} onChange={(e) => setS({ ...s, early_exit_capture: Number(e.target.value) / 100 })} />
           </Field>
         </div>
+        <Field
+          label="Exchange rates to the main currency"
+          hint="One per line: EUR=1.08. Accounts in a currency without a rate stay out of the all-accounts total."
+        >
+          <textarea
+            className={inputCls}
+            rows={3}
+            value={rates}
+            onChange={(e) => setRates(e.target.value)}
+            placeholder={'EUR=1.08\nGBP=1.27'}
+          />
+        </Field>
         <Field label="Sessions">
           <SessionsEditor value={s.sessions} onChange={(sessions) => setS({ ...s, sessions })} />
         </Field>

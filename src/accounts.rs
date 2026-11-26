@@ -8,6 +8,7 @@ use rusqlite::{named_params, Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
 
 use crate::model::{Account, CashFlow};
+use crate::settings::get_setting;
 use crate::util::{db_dt, db_dt_opt, iso, iso_utc, now, parse_dt, round_n};
 
 const DEPOSIT_TYPES: [&str; 1] = ["balance"];
@@ -86,7 +87,7 @@ fn group_key(kind: Option<&str>) -> &'static str {
     }
 }
 
-/// Per account and in total (accounts in the main currency only).
+/// Per account and in total; other currencies join the total through `fx_rates`.
 ///
 /// `scope` narrows the list to one account; group totals and the primary
 /// currency always come from the full list so switching accounts does not
@@ -163,10 +164,22 @@ pub fn account_overview(conn: &Connection, scope: Option<i64>) -> Value {
         }));
     }
 
-    let main: Vec<&Value> = items
+    // `fx_rates` maps a currency to its value in the main currency, so
+    // accounts outside it can join the all-accounts total instead of vanishing.
+    let fx = get_setting(conn, "fx_rates");
+    let rate = |code: &str| -> Option<f64> {
+        if Some(code) == currency.as_deref() {
+            Some(1.0)
+        } else if scope.is_none() {
+            fx.get(code).and_then(Value::as_f64).filter(|r| *r > 0.0)
+        } else {
+            None
+        }
+    };
+    let main: Vec<(&Value, f64)> = items
         .iter()
-        .filter(|i| i["currency"].as_str() == currency.as_deref())
         .filter(|i| scope.is_some() || i["source"].as_str() == Some("mt5"))
+        .filter_map(|i| Some((i, rate(i["currency"].as_str()?)?)))
         .collect();
     let total = if main.is_empty() {
         Value::Null
@@ -174,7 +187,7 @@ pub fn account_overview(conn: &Connection, scope: Option<i64>) -> Value {
         let keys = ["balance", "equity", "floating", "deposits", "withdrawals", "net_deposits", "trading_pnl", "net_pnl"];
         let mut t = serde_json::Map::new();
         for k in keys {
-            let sum: f64 = main.iter().map(|i| i[k].as_f64().unwrap_or(0.0)).sum();
+            let sum: f64 = main.iter().map(|(i, r)| i[k].as_f64().unwrap_or(0.0) * r).sum();
             t.insert(k.into(), json!(round_n(sum, 2)));
         }
         t.insert("currency".into(), json!(currency));
@@ -185,8 +198,8 @@ pub fn account_overview(conn: &Connection, scope: Option<i64>) -> Value {
             if net_deposits > 0.0 { json!(round_n(trading / net_deposits, 4)) } else { Value::Null },
         );
         t.insert("accounts".into(), json!(main.len()));
-        t.insert("reconciled".into(), json!(main.iter().all(|i| i["reconciled"].as_bool().unwrap_or(false))));
-        let as_of = main.iter().filter_map(|i| i["as_of"].as_str()).max();
+        t.insert("reconciled".into(), json!(main.iter().all(|(i, _)| i["reconciled"].as_bool().unwrap_or(false))));
+        let as_of = main.iter().filter_map(|(i, _)| i["as_of"].as_str()).max();
         t.insert("as_of".into(), as_of.map(|s| json!(s)).unwrap_or(Value::Null));
         Value::Object(t)
     };
@@ -591,6 +604,15 @@ mod tests {
         .unwrap();
     }
 
+    fn deposit(conn: &Connection, account_id: i64, ticket: i64, amount: f64) {
+        conn.execute(
+            "INSERT INTO cash_flows (account_id, ticket, time, amount, type)
+             VALUES (?1, ?2, ?3, ?4, 'balance')",
+            rusqlite::params![account_id, ticket, db_dt(&now()), amount],
+        )
+        .unwrap();
+    }
+
     #[test]
     fn prop_target_and_drawdown_static_vs_trailing() {
         let conn = conn();
@@ -727,5 +749,29 @@ mod tests {
         let unclassified = group("unclassified").expect("group must stay listed");
         assert_eq!(unclassified["accounts"], 1);
         assert_eq!(unclassified["currency"], "UST");
+    }
+
+    #[test]
+    fn fx_rates_bring_other_currencies_into_the_total() {
+        let conn = conn();
+        let usd = account(&conn, "1", Some(10_000.0), None, None, None, "static", 0);
+        let eur = account(&conn, "2", Some(10_000.0), None, None, None, "static", 0);
+        deposit(&conn, usd, 1, 10_000.0);
+        deposit(&conn, eur, 2, 10_000.0);
+        conn.execute("UPDATE accounts SET currency = 'EUR' WHERE id = ?1", [eur]).unwrap();
+
+        let total = account_overview(&conn, None)["total"].clone();
+        assert_eq!(total["accounts"], 1);
+        assert_eq!(total["balance"], 10_000.0);
+
+        conn.execute(
+            r#"INSERT INTO settings (key, value) VALUES ('fx_rates', '{"EUR": 1.1}')"#,
+            [],
+        )
+        .unwrap();
+        let total = account_overview(&conn, None)["total"].clone();
+        assert_eq!(total["accounts"], 2);
+        assert_eq!(total["currency"], "USD");
+        assert_eq!(total["balance"], 21_000.0);
     }
 }

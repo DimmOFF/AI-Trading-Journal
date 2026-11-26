@@ -18,7 +18,7 @@ desktop + `serve` + `mcp` in one exe.
 - [x] **CSV import from other brokers** — MT4 HTML, cTrader, IBKR, Binance/Bybit.
       Even a simple import with column mapping removes the single-broker
       dependency. `M`
-- [ ] **Multi-currency** — `primary_currency` totals only accounts in the main
+- [x] **Multi-currency** — `primary_currency` totals only accounts in the main
       currency; the rest drop out of the overall P&L. Needs a manual rate or
       conversion. `S–M`
 - [x] **Edit manual trades** — they can be created and deleted, but not

@@ -408,6 +408,7 @@ export interface Settings {
   early_exit_capture: number
   trading_rules: string
   broker_time_mode: 'auto' | 'fixed'
+  fx_rates: Record<string, number>
 }
 
 export type Tags = Record<'setup' | 'emotion' | 'mistake', string[]>

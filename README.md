@@ -225,6 +225,12 @@ edited; importing the same file again skips rows already in the journal. A P&L
 column is required unless the symbol's tick value lets the app compute it.
 Times are read in the display timezone.
 
+**Settings → Preferences → Exchange rates** converts accounts in other currencies
+into the main one for the all-accounts total (`EUR=1.08` means 1 EUR = 1.08 USD).
+Without a rate those accounts stay out of that total; per-account and per-group
+figures keep their own currency. Trade statistics still sum per-trade P&L
+without conversion, so filter by account when comparing currencies.
+
 Environment variables: `TJ_DATA_DIR`, `TJ_MT5_DIR`, `TJ_HOST`, `TJ_PORT`,
 `TJ_WEB_DIST`, `TJ_SYNC_THROTTLE_SECONDS`.
 
