@@ -1,0 +1,19 @@
+# Rust build output
+/target/
+
+# Web UI dependencies and build output
+web/node_modules/
+web/dist/
+
+# Release builds and local journal data (journal.db, screenshots)
+/dist/
+
+# Editor / OS noise
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
+
+# Compiled MetaTrader Expert Advisor (the app compiles the .mq5 on install)
+*.ex5

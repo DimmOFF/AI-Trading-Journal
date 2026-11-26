@@ -1,0 +1,441 @@
+//! Performance statistics over closed trades. Pure functions, no database access.
+
+use std::collections::HashMap;
+
+use chrono::{DateTime, Datelike, Timelike, Utc};
+use chrono_tz::Tz;
+use serde_json::{json, Map, Value};
+
+use crate::model::Trade;
+use crate::util::{fmean, median, round_n};
+
+pub const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+pub const HOLD_BUCKETS: [(f64, &str); 6] = [
+    (5.0 * 60.0, "<5m"),
+    (30.0 * 60.0, "5–30m"),
+    (2.0 * 3600.0, "30m–2h"),
+    (8.0 * 3600.0, "2–8h"),
+    (24.0 * 3600.0, "8h–1d"),
+    (f64::INFINITY, ">1d"),
+];
+pub const GROUPINGS: [&str; 12] = [
+    "instrument", "direction", "session", "weekday", "hour", "setup", "emotion", "mistake",
+    "close_reason", "hold", "month", "source",
+];
+
+#[derive(Clone, Debug)]
+pub struct TradeRow {
+    pub id: i64,
+    pub instrument: String,
+    pub direction: String,
+    pub source: String,
+    pub open_time: DateTime<Utc>,
+    pub close_time: DateTime<Utc>,
+    pub volume: f64,
+    pub net_pnl: f64,
+    pub entry_price: f64,
+    pub exit_price: Option<f64>,
+    pub r_multiple: Option<f64>,
+    pub points: Option<f64>,
+    pub mfe_points: Option<f64>,
+    pub mae_points: Option<f64>,
+    pub holding_seconds: Option<i64>,
+    pub session: Option<String>,
+    pub close_reason: Option<String>,
+    pub initial_sl: Option<f64>,
+    pub final_sl: Option<f64>,
+    pub risk_sl: Option<f64>,
+    pub sl_source: Option<String>,
+    pub sl_delay_seconds: Option<i64>,
+    pub setup: Option<String>,
+    pub emotions: Vec<String>,
+    pub mistakes: Vec<String>,
+    pub followed_plan: Option<bool>,
+    pub has_notes: bool,
+}
+
+impl TradeRow {
+    pub fn is_win(&self) -> bool {
+        self.net_pnl > 0.0
+    }
+    pub fn is_loss(&self) -> bool {
+        self.net_pnl < 0.0
+    }
+}
+
+pub fn rows_from_trades(trades: &[Trade]) -> Vec<TradeRow> {
+    let mut rows: Vec<TradeRow> = trades
+        .iter()
+        .filter(|t| t.status == "closed" && t.close_time.is_some())
+        .map(|t| TradeRow {
+            id: t.id,
+            instrument: t.instrument.clone(),
+            direction: t.direction.clone(),
+            source: t.source.clone(),
+            open_time: t.open_time,
+            close_time: t.close_time.unwrap(),
+            volume: t.volume,
+            net_pnl: t.net_pnl,
+            entry_price: t.entry_price,
+            exit_price: t.exit_price,
+            r_multiple: t.r_multiple,
+            points: t.points,
+            mfe_points: t.mfe_points,
+            mae_points: t.mae_points,
+            holding_seconds: t.holding_seconds,
+            session: t.session.clone(),
+            close_reason: t.close_reason.clone(),
+            initial_sl: t.initial_sl,
+            final_sl: t.final_sl,
+            risk_sl: t.risk_sl,
+            sl_source: t.sl_source.clone(),
+            sl_delay_seconds: t.sl_delay_seconds,
+            setup: t.journal.as_ref().and_then(|j| j.setup.clone()),
+            emotions: t.journal.as_ref().map(|j| j.emotions.clone()).unwrap_or_default(),
+            mistakes: t.journal.as_ref().map(|j| j.mistakes.clone()).unwrap_or_default(),
+            followed_plan: t.journal.as_ref().and_then(|j| j.followed_plan),
+            has_notes: t.journal.as_ref().map_or(false, |j| j.notes.is_some()),
+        })
+        .collect();
+    rows.sort_by(|a, b| (a.close_time, a.id).cmp(&(b.close_time, b.id)));
+    rows
+}
+
+fn r(x: f64, nd: usize) -> f64 {
+    round_n(x, nd)
+}
+
+fn r_opt(x: Option<f64>, nd: usize) -> Value {
+    match x {
+        Some(v) => json!(r(v, nd)),
+        None => Value::Null,
+    }
+}
+
+fn opt_json(x: Option<f64>) -> Value {
+    match x {
+        Some(v) => json!(v),
+        None => Value::Null,
+    }
+}
+
+fn _streaks(rows: &[TradeRow]) -> (i64, i64) {
+    let (mut best_w, mut best_l, mut cur_w, mut cur_l) = (0, 0, 0, 0);
+    for r in rows {
+        if r.is_win() {
+            cur_w += 1;
+            cur_l = 0;
+        } else if r.is_loss() {
+            cur_w = 0;
+            cur_l += 1;
+        }
+        best_w = best_w.max(cur_w);
+        best_l = best_l.max(cur_l);
+    }
+    (best_w, best_l)
+}
+
+pub fn max_drawdown(rows: &[TradeRow]) -> f64 {
+    let (mut peak, mut equity, mut dd): (f64, f64, f64) = (0.0, 0.0, 0.0);
+    for r in rows {
+        equity += r.net_pnl;
+        peak = peak.max(equity);
+        dd = dd.max(peak - equity);
+    }
+    r(dd, 2)
+}
+
+pub fn summarize(rows: &[TradeRow]) -> Value {
+    let n = rows.len();
+    let wins: Vec<&TradeRow> = rows.iter().filter(|r| r.is_win()).collect();
+    let losses: Vec<&TradeRow> = rows.iter().filter(|r| r.is_loss()).collect();
+    let gross_profit: f64 = wins.iter().map(|r| r.net_pnl).sum();
+    let gross_loss: f64 = losses.iter().map(|r| r.net_pnl).sum();
+    let net = gross_profit + gross_loss;
+    let avg_win = if wins.is_empty() { None } else { Some(gross_profit / wins.len() as f64) };
+    let avg_loss = if losses.is_empty() { None } else { Some(gross_loss / losses.len() as f64) };
+    let rs: Vec<f64> = rows.iter().filter_map(|r| r.r_multiple).collect();
+    let hold_w: Vec<f64> = wins.iter().filter_map(|r| r.holding_seconds.map(|h| h as f64)).collect();
+    let hold_l: Vec<f64> = losses.iter().filter_map(|r| r.holding_seconds.map(|h| h as f64)).collect();
+    let (max_w, max_l) = _streaks(rows);
+
+    let profit_factor = if gross_loss < 0.0 { Some(gross_profit / -gross_loss) } else { None };
+    let payoff = match (avg_win, avg_loss) {
+        (Some(w), Some(l)) if w != 0.0 && l != 0.0 => Some(w / -l),
+        _ => None,
+    };
+
+    let mut m = Map::new();
+    m.insert("trades".into(), json!(n));
+    m.insert("wins".into(), json!(wins.len()));
+    m.insert("losses".into(), json!(losses.len()));
+    m.insert("breakeven".into(), json!(n - wins.len() - losses.len()));
+    m.insert("win_rate".into(), if n > 0 { r_opt(Some(wins.len() as f64 / n as f64), 4) } else { Value::Null });
+    m.insert("net_pnl".into(), json!(r(net, 2)));
+    m.insert("gross_profit".into(), json!(r(gross_profit, 2)));
+    m.insert("gross_loss".into(), json!(r(gross_loss, 2)));
+    m.insert("profit_factor".into(), r_opt(profit_factor, 2));
+    m.insert("expectancy".into(), if n > 0 { r_opt(Some(net / n as f64), 2) } else { Value::Null });
+    m.insert("avg_win".into(), r_opt(avg_win, 2));
+    m.insert("avg_loss".into(), r_opt(avg_loss, 2));
+    m.insert("payoff_ratio".into(), r_opt(payoff, 2));
+    m.insert(
+        "largest_win".into(),
+        r_opt(wins.iter().map(|r| r.net_pnl).reduce(f64::max), 2),
+    );
+    m.insert(
+        "largest_loss".into(),
+        r_opt(losses.iter().map(|r| r.net_pnl).reduce(f64::min), 2),
+    );
+    m.insert("avg_r".into(), r_opt(fmean(&rs), 2));
+    m.insert("total_r".into(), if rs.is_empty() { Value::Null } else { json!(r(rs.iter().sum::<f64>(), 2)) });
+    m.insert("trades_with_r".into(), json!(rs.len()));
+    m.insert("avg_hold_win_min".into(), r_opt(fmean(&hold_w).map(|v| v / 60.0), 1));
+    m.insert("avg_hold_loss_min".into(), r_opt(fmean(&hold_l).map(|v| v / 60.0), 1));
+    m.insert("max_consecutive_wins".into(), json!(max_w));
+    m.insert("max_consecutive_losses".into(), json!(max_l));
+    m.insert("max_drawdown".into(), json!(max_drawdown(rows)));
+    m.insert("long_trades".into(), json!(rows.iter().filter(|r| r.direction == "long").count()));
+    m.insert("short_trades".into(), json!(rows.iter().filter(|r| r.direction == "short").count()));
+    Value::Object(m)
+}
+
+pub fn compact_summary(rows: &[TradeRow]) -> Map<String, Value> {
+    let s = summarize(rows);
+    let keys = [
+        "trades", "win_rate", "net_pnl", "profit_factor", "expectancy", "avg_r", "avg_win", "avg_loss",
+    ];
+    let mut out = Map::new();
+    for k in keys {
+        out.insert(k.into(), s.get(k).cloned().unwrap_or(Value::Null));
+    }
+    out
+}
+
+fn _hold_bucket(seconds: Option<i64>) -> String {
+    let Some(seconds) = seconds else { return "unknown".into() };
+    for (limit, label) in HOLD_BUCKETS {
+        if (seconds as f64) < limit {
+            return label.into();
+        }
+    }
+    ">1d".into()
+}
+
+fn keys_for(r: &TradeRow, by: &str, tz: Tz) -> Vec<String> {
+    match by {
+        "instrument" => vec![r.instrument.clone()],
+        "direction" => vec![r.direction.clone()],
+        "session" => vec![r.session.clone().unwrap_or_else(|| "unknown".into())],
+        "weekday" => vec![WEEKDAYS[r.open_time.with_timezone(&tz).weekday().num_days_from_monday() as usize].into()],
+        "hour" => vec![format!("{:02}:00", r.open_time.with_timezone(&tz).hour())],
+        "setup" => vec![r.setup.clone().unwrap_or_else(|| "(untagged)".into())],
+        "close_reason" => vec![r.close_reason.clone().unwrap_or_else(|| "unknown".into())],
+        "hold" => vec![_hold_bucket(r.holding_seconds)],
+        "month" => vec![r.close_time.with_timezone(&tz).format("%Y-%m").to_string()],
+        "source" => vec![r.source.clone()],
+        "emotion" => {
+            if r.emotions.is_empty() {
+                vec!["(none)".into()]
+            } else {
+                r.emotions.clone()
+            }
+        }
+        "mistake" => {
+            if r.mistakes.is_empty() {
+                vec!["(none)".into()]
+            } else {
+                r.mistakes.clone()
+            }
+        }
+        _ => vec![],
+    }
+}
+
+pub fn group_stats(rows: &[TradeRow], by: &str, tz: Tz) -> Result<Vec<Value>, String> {
+    if !GROUPINGS.contains(&by) {
+        return Err(format!("group_by must be one of {}", GROUPINGS.join(", ")));
+    }
+    // Keep first-seen order so ties sort like Python's stable sort.
+    let mut order: Vec<String> = Vec::new();
+    let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
+    for (idx, r) in rows.iter().enumerate() {
+        for key in keys_for(r, by, tz) {
+            if !groups.contains_key(&key) {
+                order.push(key.clone());
+            }
+            groups.entry(key).or_default().push(idx);
+        }
+    }
+    let mut out: Vec<Value> = order
+        .iter()
+        .map(|key| {
+            let members: Vec<TradeRow> = groups[key].iter().map(|i| rows[*i].clone()).collect();
+            let mut obj = Map::new();
+            obj.insert("key".into(), json!(key));
+            obj.extend(compact_summary(&members));
+            Value::Object(obj)
+        })
+        .collect();
+
+    match by {
+        "weekday" => out.sort_by_key(|g| {
+            WEEKDAYS
+                .iter()
+                .position(|d| g["key"].as_str() == Some(d))
+                .unwrap_or(usize::MAX)
+        }),
+        "hour" | "month" => out.sort_by(|a, b| {
+            a["key"].as_str().unwrap_or("").cmp(b["key"].as_str().unwrap_or(""))
+        }),
+        "hold" => {
+            let order: Vec<String> = HOLD_BUCKETS.iter().map(|(_, l)| l.to_string()).chain(["unknown".to_string()]).collect();
+            out.sort_by_key(|g| {
+                order
+                    .iter()
+                    .position(|l| g["key"].as_str() == Some(l))
+                    .unwrap_or(usize::MAX)
+            });
+        }
+        _ => out.sort_by(|a, b| {
+            b["net_pnl"]
+                .as_f64()
+                .unwrap_or(0.0)
+                .partial_cmp(&a["net_pnl"].as_f64().unwrap_or(0.0))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        }),
+    }
+    Ok(out)
+}
+
+pub fn equity_curve(rows: &[TradeRow]) -> Vec<Value> {
+    let mut total = 0.0;
+    rows.iter()
+        .map(|row| {
+            total += row.net_pnl;
+            json!({
+                "time": crate::util::iso(row.close_time, chrono_tz::UTC),
+                "trade_id": row.id,
+                "pnl": row.net_pnl,
+                "equity": r(total, 2),
+            })
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug)]
+pub struct DayStat {
+    pub date: String,
+    pub net_pnl: f64,
+    pub trades: i64,
+    pub wins: i64,
+    pub losses: i64,
+}
+
+pub fn daily_pnl(rows: &[TradeRow], tz: Tz) -> Vec<DayStat> {
+    let mut out: Vec<DayStat> = Vec::new();
+    let mut index: HashMap<String, usize> = HashMap::new();
+    for r in rows {
+        let key = r.close_time.with_timezone(&tz).date_naive().format("%Y-%m-%d").to_string();
+        let i = *index.entry(key.clone()).or_insert_with(|| {
+            out.push(DayStat { date: key, net_pnl: 0.0, trades: 0, wins: 0, losses: 0 });
+            out.len() - 1
+        });
+        out[i].net_pnl = round_n(out[i].net_pnl + r.net_pnl, 2);
+        out[i].trades += 1;
+        out[i].wins += r.is_win() as i64;
+        out[i].losses += r.is_loss() as i64;
+    }
+    out
+}
+
+pub fn day_stat_json(d: &DayStat) -> Value {
+    json!({
+        "date": d.date,
+        "net_pnl": d.net_pnl,
+        "trades": d.trades,
+        "wins": d.wins,
+        "losses": d.losses,
+    })
+}
+
+/// edge | leaking | breakeven | unproven — the label shown on instrument cards.
+pub fn instrument_verdict(summary: &Value) -> &'static str {
+    let n = summary["trades"].as_i64().unwrap_or(0);
+    let net = summary["net_pnl"].as_f64().unwrap_or(0.0);
+    let pf = summary["profit_factor"].as_f64();
+    if n < 5 {
+        return "unproven";
+    }
+    if net < 0.0 && pf.map_or(true, |p| p < 0.95) {
+        return "leaking";
+    }
+    if net > 0.0 && pf.map_or(true, |p| p >= 1.2) {
+        return "edge";
+    }
+    "breakeven"
+}
+
+#[allow(dead_code)]
+pub fn median_of(values: &[f64]) -> f64 {
+    median(values)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    fn row(id: i64, net: f64) -> TradeRow {
+        TradeRow {
+            id,
+            instrument: "EURUSD".into(),
+            direction: "long".into(),
+            source: "mt5".into(),
+            open_time: Utc.timestamp_opt(0, 0).unwrap(),
+            close_time: Utc.timestamp_opt(id, 0).unwrap(),
+            volume: 1.0,
+            net_pnl: net,
+            entry_price: 1.0,
+            exit_price: None,
+            r_multiple: Some(net),
+            points: None,
+            mfe_points: None,
+            mae_points: None,
+            holding_seconds: Some(60),
+            session: None,
+            close_reason: None,
+            initial_sl: None,
+            final_sl: None,
+            risk_sl: None,
+            sl_source: None,
+            sl_delay_seconds: None,
+            setup: None,
+            emotions: vec![],
+            mistakes: vec![],
+            followed_plan: None,
+            has_notes: false,
+        }
+    }
+
+    #[test]
+    fn summary_math() {
+        let rows = vec![row(1, 10.0), row(2, -5.0), row(3, 0.0)];
+        let s = summarize(&rows);
+        assert_eq!(s["trades"], 3);
+        assert_eq!(s["wins"], 1);
+        assert_eq!(s["losses"], 1);
+        assert_eq!(s["breakeven"], 1);
+        assert_eq!(s["net_pnl"], 5.0);
+        assert_eq!(s["profit_factor"], 2.0);
+        assert_eq!(s["max_drawdown"], 5.0);
+    }
+
+    #[test]
+    fn breaks_when_only_wins() {
+        let rows = vec![row(1, 10.0), row(2, 20.0)];
+        let s = summarize(&rows);
+        assert_eq!(s["profit_factor"], Value::Null);
+        assert_eq!(s["payoff_ratio"], Value::Null);
+    }
+}

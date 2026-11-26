@@ -1,0 +1,358 @@
+//! Bundles of numbers for the UI and for Claude's coaching reviews.
+
+use chrono::{Duration, NaiveDate, Utc};
+use chrono_tz::Tz;
+use rusqlite::Connection;
+use serde_json::{json, Map, Value};
+
+use crate::accounts::{account_overview, balance_curve};
+use crate::analytics::{
+    compact_summary, daily_pnl, day_stat_json, equity_curve, group_stats, instrument_verdict, summarize,
+    TradeRow,
+};
+use crate::behavior::detect;
+use crate::insights::{insights_for, instrument_insights, overall_insights};
+use crate::journal::{day_note_dict, day_notes_between};
+use crate::model::Trade;
+use crate::reports::{latest_instrument_section, list_reports};
+use crate::settings::get_all_settings;
+use crate::trades::{get_tz, load_rows, local_day_start, query_trades, TradeFilter};
+use crate::util::{db_date, round_n};
+
+const PERIODS: [(&str, i64); 4] = [("week", 7), ("month", 30), ("quarter", 91), ("year", 365)];
+
+/// Explicit dates win; otherwise 'week'/'month'/... ending today; 'all' or None means everything.
+pub fn resolve_period(
+    period: Option<&str>,
+    date_from: Option<NaiveDate>,
+    date_to: Option<NaiveDate>,
+    today: NaiveDate,
+) -> (Option<NaiveDate>, Option<NaiveDate>) {
+    if date_from.is_some() || date_to.is_some() {
+        return (date_from, date_to.or(Some(today)));
+    }
+    if let Some(period) = period {
+        if let Some((_, days)) = PERIODS.iter().find(|(name, _)| *name == period) {
+            return (Some(today - Duration::days(days - 1)), Some(today));
+        }
+    }
+    (None, None)
+}
+
+pub fn instrument_breakdown(conn: &Connection, f: &TradeFilter) -> Result<Vec<Value>, String> {
+    let tz = get_tz(conn);
+    let rows = load_rows(conn, Some(f))?;
+    let settings = get_all_settings(conn);
+    let per = instrument_insights(&rows, tz);
+    let mut out = Vec::new();
+    for g in group_stats(&rows, "instrument", tz)? {
+        let key = g["key"].as_str().unwrap_or("").to_string();
+        let inst_rows: Vec<TradeRow> = rows.iter().filter(|r| r.instrument == key).cloned().collect();
+        let s = summarize(&inst_rows);
+        let insights: Vec<Value> = per
+            .get(&key)
+            .map(|items| items.iter().take(6).map(|i| i.to_dict()).collect())
+            .unwrap_or_default();
+        let flags: Vec<Value> = detect(&inst_rows, &settings, tz)
+            .iter()
+            .take(5)
+            .map(|fl| fl.to_dict(10))
+            .collect();
+        out.push(json!({
+            "instrument": key,
+            "verdict": instrument_verdict(&s),
+            "stats": s,
+            "sessions": group_stats(&inst_rows, "session", tz)?,
+            "directions": group_stats(&inst_rows, "direction", tz)?,
+            "insights": insights,
+            "flags": flags,
+        }));
+    }
+    Ok(out)
+}
+
+pub fn instrument_detail(conn: &Connection, symbol: &str, f: &TradeFilter) -> Result<Value, String> {
+    let tz = get_tz(conn);
+    let mut f = f.clone();
+    f.instrument = Some(symbol.to_string());
+    let rows = load_rows(conn, Some(&f))?;
+    let settings = get_all_settings(conn);
+    let s = summarize(&rows);
+    let instrument = rows
+        .first()
+        .map(|r| r.instrument.clone())
+        .unwrap_or_else(|| symbol.to_uppercase());
+    let mut breakdowns = Map::new();
+    for by in ["session", "weekday", "direction", "setup", "close_reason", "hold", "emotion", "mistake"] {
+        breakdowns.insert(by.into(), Value::Array(group_stats(&rows, by, tz)?));
+    }
+    let insight_scope = rows.first().map(|r| r.instrument.clone()).unwrap_or_else(|| symbol.to_string());
+    Ok(json!({
+        "instrument": instrument,
+        "verdict": instrument_verdict(&s),
+        "stats": s,
+        "equity": equity_curve(&rows),
+        "breakdowns": Value::Object(breakdowns),
+        "insights": insights_for(&insight_scope, &rows, tz).iter().map(|i| i.to_dict()).collect::<Vec<_>>(),
+        "flags": detect(&rows, &settings, tz).iter().map(|fl| fl.to_dict(50)).collect::<Vec<_>>(),
+        "ai": latest_instrument_section(conn, symbol),
+    }))
+}
+
+fn digest(t: &Trade, tz: Tz) -> Value {
+    let j = t.journal.as_ref();
+    json!({
+        "id": t.id,
+        "instrument": t.instrument,
+        "direction": t.direction,
+        "closed": t.close_time.map(|d| d.with_timezone(&tz).format("%Y-%m-%d %H:%M").to_string()),
+        "net": t.net_pnl,
+        "r": t.r_multiple.map(|v| round_n(v, 2)),
+        "setup": j.and_then(|j| j.setup.clone()),
+        "emotions": j.map(|j| j.emotions.clone()).unwrap_or_default(),
+        "mistakes": j.map(|j| j.mistakes.clone()).unwrap_or_default(),
+        "notes": j
+            .and_then(|j| j.notes.clone())
+            .map(|n| n.chars().take(240).collect::<String>())
+            .unwrap_or_default(),
+        "rating": j.and_then(|j| j.rating),
+        "followed_plan": j.and_then(|j| j.followed_plan),
+    })
+}
+
+/// Everything a coach needs to review a period, kept compact for an LLM.
+pub fn coaching_context(
+    conn: &Connection,
+    period: Option<&str>,
+    date_from: Option<NaiveDate>,
+    date_to: Option<NaiveDate>,
+    symbol: Option<&str>,
+) -> Result<Value, String> {
+    let tz = get_tz(conn);
+    let today = Utc::now().with_timezone(&tz).date_naive();
+    let (start, end) = resolve_period(period, date_from, date_to, today);
+    let scope = TradeFilter {
+        date_from: start,
+        date_to: end,
+        instrument: symbol.map(str::to_string),
+        ..Default::default()
+    };
+    let rows = load_rows(conn, Some(&scope))?;
+    let settings = get_all_settings(conn);
+
+    let previous = match (start, end) {
+        (Some(start), Some(end)) => {
+            let span = (end - start).num_days() + 1;
+            let prev = TradeFilter {
+                date_from: Some(start - Duration::days(span)),
+                date_to: Some(start - Duration::days(1)),
+                instrument: symbol.map(str::to_string),
+                ..Default::default()
+            };
+            Value::Object(compact_summary(&load_rows(conn, Some(&prev))?))
+        }
+        _ => Value::Null,
+    };
+
+    let (trades, _) = query_trades(conn, &scope, "-time", Some(400), 0)?;
+    let annotated: Vec<&Trade> = trades
+        .iter()
+        .filter(|t| {
+            t.journal.as_ref().map_or(false, |j| {
+                j.notes.as_deref().map_or(false, |n| !n.is_empty())
+                    || !j.emotions.is_empty()
+                    || !j.mistakes.is_empty()
+                    || j.setup.is_some()
+            })
+        })
+        .collect();
+    let mut by_pnl = trades.clone();
+    by_pnl.sort_by(|a, b| a.net_pnl.partial_cmp(&b.net_pnl).unwrap_or(std::cmp::Ordering::Equal));
+    let best: Vec<Value> = by_pnl
+        .iter()
+        .rev()
+        .take(5)
+        .filter(|t| t.net_pnl > 0.0)
+        .map(|t| digest(t, tz))
+        .collect();
+    let worst: Vec<Value> = by_pnl
+        .iter()
+        .take(5)
+        .filter(|t| t.net_pnl < 0.0)
+        .map(|t| digest(t, tz))
+        .collect();
+
+    let mut notes = day_notes_between(
+        conn,
+        start.unwrap_or_else(|| NaiveDate::from_ymd_opt(1970, 1, 1).unwrap()),
+        end.unwrap_or(today),
+    );
+    notes.sort_by_key(|n| n.date);
+    let skip = notes.len().saturating_sub(14);
+    let day_notes: Vec<Value> = notes[skip..]
+        .iter()
+        .map(|n| day_note_dict(Some(n), n.date))
+        .collect();
+
+    let previous_report = match list_reports(conn, 1, None).into_iter().next() {
+        Some(r) => json!({
+            "id": r.id,
+            "title": r.title,
+            "created_at": crate::util::iso(r.created_at, chrono_tz::UTC),
+            "action_plan": r.content.get("action_plan").cloned().unwrap_or_else(|| json!([])),
+        }),
+        None => Value::Null,
+    };
+
+    let instruments: Vec<Value> = instrument_breakdown(conn, &scope)?
+        .into_iter()
+        .map(|item| {
+            let mut item = item;
+            if let Some(map) = item.as_object_mut() {
+                map.remove("sessions");
+                map.remove("directions");
+            }
+            item
+        })
+        .collect();
+
+    let mut out = Map::new();
+    out.insert(
+        "period".into(),
+        json!({"from": start.map(db_date), "to": end.map(db_date), "timezone": tz.to_string()}),
+    );
+    out.insert(
+        "scope".into(),
+        json!(symbol.map(|s| s.to_uppercase()).unwrap_or_else(|| "all instruments".into())),
+    );
+    out.insert("summary".into(), summarize(&rows));
+    out.insert("previous_period".into(), previous);
+    out.insert("instruments".into(), Value::Array(instruments));
+    for by in ["session", "weekday", "direction", "setup", "close_reason", "hold", "emotion", "mistake"] {
+        out.insert(format!("by_{by}"), json!(group_stats(&rows, by, tz)?));
+    }
+    out.insert(
+        "behaviour_flags".into(),
+        json!(detect(&rows, &settings, tz)
+            .iter()
+            .map(|f| f.to_dict(15))
+            .collect::<Vec<_>>()),
+    );
+    out.insert(
+        "insights".into(),
+        json!(overall_insights(&rows, tz, 20)
+            .iter()
+            .map(|i| i.to_dict())
+            .collect::<Vec<_>>()),
+    );
+    out.insert("best_trades".into(), Value::Array(best));
+    out.insert("worst_trades".into(), Value::Array(worst));
+    out.insert(
+        "journal_notes".into(),
+        json!(annotated.iter().take(40).map(|t| digest(t, tz)).collect::<Vec<_>>()),
+    );
+    out.insert(
+        "untagged_trades".into(),
+        json!(trades
+            .iter()
+            .filter(|t| t.journal.as_ref().and_then(|j| j.setup.as_ref()).is_none())
+            .count()),
+    );
+    out.insert("day_notes".into(), Value::Array(day_notes));
+    let rules = settings.get("trading_rules").and_then(|v| v.as_str()).unwrap_or("").trim();
+    out.insert(
+        "trading_rules".into(),
+        json!(if rules.is_empty() { "(none written yet — suggest some)" } else { rules }),
+    );
+    out.insert("previous_report".into(), previous_report);
+    Ok(Value::Object(out))
+}
+
+/// Summary of the equally long period just before this one, for deltas.
+fn _previous(conn: &Connection, f: &TradeFilter) -> Result<Option<Value>, String> {
+    let (Some(from), Some(to)) = (f.date_from, f.date_to) else {
+        return Ok(None);
+    };
+    let span = (to - from).num_days() + 1;
+    let prev = TradeFilter {
+        date_from: Some(from - Duration::days(span)),
+        date_to: Some(from - Duration::days(1)),
+        account_id: f.account_id,
+        ..Default::default()
+    };
+    let rows = load_rows(conn, Some(&prev))?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let mut out = Map::new();
+    out.insert("from".into(), json!(db_date(prev.date_from.unwrap())));
+    out.insert("to".into(), json!(db_date(prev.date_to.unwrap())));
+    if let Value::Object(summary) = summarize(&rows) {
+        out.extend(summary);
+    }
+    Ok(Some(Value::Object(out)))
+}
+
+pub fn dashboard(conn: &Connection, f: &TradeFilter) -> Result<Value, String> {
+    let tz = get_tz(conn);
+    let rows = load_rows(conn, Some(f))?;
+    let latest = list_reports(conn, 1, None).into_iter().next();
+    let today = Utc::now().with_timezone(&tz).date_naive();
+    let today_rows = load_rows(
+        conn,
+        Some(&TradeFilter {
+            date_from: Some(today),
+            date_to: Some(today),
+            account_id: f.account_id,
+            ..Default::default()
+        }),
+    )?;
+    let start = f.date_from.map(|d| local_day_start(d, tz));
+    let end = f.date_to.map(|d| local_day_start(d.succ_opt().unwrap_or(d), tz));
+    let (open_trades, floating): (i64, f64) = conn
+        .query_row(
+            "SELECT COUNT(*), COALESCE(SUM(floating_pnl), 0.0) FROM trades
+             WHERE status = 'open' AND (?1 IS NULL OR account_id = ?1)",
+            [f.account_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap_or((0, 0.0));
+    let today_net: f64 = today_rows.iter().map(|r| r.net_pnl).sum();
+    let mut daily: Vec<Value> = daily_pnl(&rows, tz).iter().map(day_stat_json).collect();
+    daily.sort_by(|a, b| a["date"].as_str().unwrap_or("").cmp(b["date"].as_str().unwrap_or("")));
+
+    Ok(json!({
+        "period": {
+            "from": f.date_from.map(db_date),
+            "to": f.date_to.map(db_date),
+        },
+        "account": account_overview(conn, f.account_id),
+        "balance": balance_curve(conn, start, end, f.account_id),
+        "previous": _previous(conn, f)?,
+        "today": {
+            "net_pnl": crate::util::round_n(today_net, 2),
+            "trades": today_rows.len(),
+            "floating": crate::util::round_n(floating, 2),
+        },
+        "summary": summarize(&rows),
+        "equity": equity_curve(&rows),
+        "daily": daily,
+        "by_instrument": group_stats(&rows, "instrument", tz)?,
+        "by_session": group_stats(&rows, "session", tz)?,
+        "insights": overall_insights(&rows, tz, 6).iter().map(|i| i.to_dict()).collect::<Vec<_>>(),
+        "flags": detect(&rows, &get_all_settings(conn), tz).iter().take(5).map(|fl| fl.to_dict(10)).collect::<Vec<_>>(),
+        "open_trades": open_trades,
+        "latest_report": latest.map(|r| json!({
+            "id": r.id,
+            "title": r.title,
+            "created_at": crate::util::iso(r.created_at, chrono_tz::UTC),
+            "summary": r.summary,
+            "action_plan": r.content.get("action_plan").cloned().unwrap_or_else(|| json!([])),
+        })),
+    }))
+}
+
+#[allow(dead_code)]
+fn _compact(rows: &[TradeRow]) -> Value {
+    Value::Object(compact_summary(rows))
+}
