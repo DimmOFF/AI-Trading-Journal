@@ -69,6 +69,29 @@ fn cash_flows(conn: &Connection, account_id: i64) -> Vec<CashFlow> {
     rows.map(|r| r.flatten().collect()).unwrap_or_default()
 }
 
+/// Past challenge phases, newest first. A sync logs one row when a phase is
+/// passed or breached; the phase start keeps it from logging twice.
+fn attempt_history(conn: &Connection, account_id: i64) -> Value {
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT phase, started_at, ended_at, result, balance FROM challenge_attempts
+         WHERE account_id = ?1 ORDER BY ended_at DESC, id DESC LIMIT 10",
+    ) else {
+        return json!([]);
+    };
+    let rows = stmt.query_map([account_id], |r| {
+        let started = r.get::<_, Option<String>>(1)?;
+        let ended = r.get::<_, String>(2)?;
+        Ok(json!({
+            "phase": r.get::<_, String>(0)?,
+            "started_at": started.and_then(|s| parse_dt(&s)).map(|t| iso(t, chrono_tz::UTC)),
+            "ended_at": parse_dt(&ended).map(|t| iso(t, chrono_tz::UTC)),
+            "result": r.get::<_, String>(3)?,
+            "balance": r.get::<_, Option<f64>>(4)?,
+        }))
+    });
+    json!(rows.map(|r| r.flatten().collect::<Vec<_>>()).unwrap_or_default())
+}
+
 fn scalar_f64(conn: &Connection, sql: &str, id: i64) -> f64 {
     conn.query_row(sql, [id], |r| r.get::<_, Option<f64>>(0))
         .optional()
@@ -165,6 +188,7 @@ pub fn account_overview(conn: &Connection, scope: Option<i64>) -> Value {
             "reconciled": a.balance.is_some() && (computed - a.balance.unwrap()).abs() < 0.01,
             "as_of": a.ea_seen_at.map(|d| iso(d, chrono_tz::UTC)),
             "prop": prop_metrics(conn, a, balance, now()),
+            "attempts": attempt_history(conn, a.id),
         }));
     }
 
@@ -399,9 +423,38 @@ pub fn prop_metrics(conn: &Connection, a: &Account, balance: f64, now: DateTime<
     })
 }
 
+/// Log a finished phase once. The phase start is the key, so a sync that keeps
+/// seeing the same breach does not add another row.
+fn log_attempt(conn: &Connection, a: &Account, result: &str, balance: f64) -> Result<(), String> {
+    let Some(phase) = a.kind.as_deref() else {
+        return Ok(());
+    };
+    let started = db_dt(&a.phase_started_at.unwrap_or(a.created_at));
+    let exists = conn
+        .query_row(
+            "SELECT 1 FROM challenge_attempts WHERE account_id = ?1 AND phase = ?2 AND started_at = ?3",
+            rusqlite::params![a.id, phase, started],
+            |_| Ok(()),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .is_some();
+    if exists {
+        return Ok(());
+    }
+    conn.execute(
+        "INSERT INTO challenge_attempts (account_id, phase, started_at, ended_at, result, balance)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![a.id, phase, started, db_dt(&now()), result, balance],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// Move a challenge to its next phase when the profit target is reached.
 /// The next phase starts from the balance at promotion time, so its target
-/// and drawdown are measured from there.
+/// and drawdown are measured from there. A phase that breaks the drawdown
+/// rules is recorded as a failed attempt instead.
 pub fn advance_challenges(conn: &Connection) -> Result<usize, String> {
     let mut advanced = 0;
     for a in visible_accounts(conn) {
@@ -414,9 +467,15 @@ pub fn advance_challenges(conn: &Connection) -> Result<usize, String> {
             _ => continue,
         };
         let Some(balance) = a.balance else { continue };
-        if prop_metrics(conn, &a, balance, now())["target_hit"].as_bool() != Some(true) {
+        let m = prop_metrics(conn, &a, balance, now());
+        if ["dd_breached", "daily_breached"].iter().any(|k| m[*k].as_bool() == Some(true)) {
+            log_attempt(conn, &a, "failed", balance)?;
             continue;
         }
+        if m["target_hit"].as_bool() != Some(true) {
+            continue;
+        }
+        log_attempt(conn, &a, "passed", balance)?;
         conn.execute(
             "UPDATE accounts SET kind = ?1, initial_balance = ?2, phase_started_at = ?3 WHERE id = ?4",
             rusqlite::params![next, balance, db_dt(&now()), a.id],
@@ -638,7 +697,7 @@ pub fn delete_account(conn: &Connection, screenshots_dir: &Path, id: i64) -> Res
         let _ = std::fs::remove_dir_all(screenshots_dir.join(trade_id.to_string()));
     }
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
-    for table in ["trades", "deals", "cash_flows", "symbols", "position_excursions", "position_stops"] {
+    for table in ["trades", "deals", "cash_flows", "symbols", "position_excursions", "position_stops", "challenge_attempts"] {
         tx.execute(&format!("DELETE FROM {table} WHERE account_id = ?1"), [id])
             .map_err(|e| e.to_string())?;
     }
@@ -912,6 +971,22 @@ mod tests {
         assert_eq!(unclassified["currency"], "UST");
     }
 
+    fn attempts(conn: &Connection, account_id: i64) -> Vec<Value> {
+        let mut stmt = conn
+            .prepare("SELECT phase, result, balance FROM challenge_attempts WHERE account_id = ?1 ORDER BY id")
+            .unwrap();
+        let rows = stmt
+            .query_map([account_id], |r| {
+                Ok(json!({
+                    "phase": r.get::<_, String>(0)?,
+                    "result": r.get::<_, String>(1)?,
+                    "balance": r.get::<_, Option<f64>>(2)?,
+                }))
+            })
+            .unwrap();
+        rows.flatten().collect()
+    }
+
     #[test]
     fn hitting_the_target_advances_the_challenge() {
         let conn = conn();
@@ -923,6 +998,11 @@ mod tests {
         assert_eq!(a.kind.as_deref(), Some("challenge2"));
         assert_eq!(a.initial_balance, Some(11_000.0));
         assert!(a.phase_started_at.is_some());
+        let log = attempts(&conn, id);
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0]["phase"], "challenge1");
+        assert_eq!(log[0]["result"], "passed");
+        assert_eq!(log[0]["balance"], 11_000.0);
 
         // The next phase starts at zero profit, so it is not promoted again.
         assert_eq!(advance_challenges(&conn).unwrap(), 0);
@@ -933,6 +1013,26 @@ mod tests {
         assert_eq!(a.kind.as_deref(), Some("proplive"));
         assert_eq!(a.initial_balance, Some(12_100.0));
         assert_eq!(advance_challenges(&conn).unwrap(), 0);
+        let log = attempts(&conn, id);
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[1]["phase"], "challenge2");
+        assert_eq!(log[1]["result"], "passed");
+    }
+
+    #[test]
+    fn a_breach_is_logged_once_as_a_failed_attempt() {
+        let conn = conn();
+        let id = account(&conn, "1", Some(10_000.0), Some(10.0), Some(5.0), Some(2.0), "static", 0);
+        conn.execute("UPDATE accounts SET balance = 9_000.0 WHERE id = ?1", [id]).unwrap();
+
+        assert_eq!(advance_challenges(&conn).unwrap(), 0);
+        assert_eq!(advance_challenges(&conn).unwrap(), 0);
+        let log = attempts(&conn, id);
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0]["result"], "failed");
+        assert_eq!(log[0]["balance"], 9_000.0);
+        // A breached phase is not promoted.
+        assert_eq!(get_account(&conn, id).unwrap().unwrap().kind.as_deref(), Some("challenge1"));
     }
 
     #[test]

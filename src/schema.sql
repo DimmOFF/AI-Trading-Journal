@@ -36,6 +36,17 @@ CREATE TABLE IF NOT EXISTS accounts (
     CONSTRAINT uq_accounts_source_login_server UNIQUE (source, login, server)
 );
 
+CREATE TABLE IF NOT EXISTS challenge_attempts (
+    id INTEGER NOT NULL,
+    account_id INTEGER NOT NULL,
+    phase VARCHAR(16) NOT NULL,
+    started_at DATETIME,
+    ended_at DATETIME NOT NULL,
+    result VARCHAR(8) NOT NULL,
+    balance FLOAT,
+    PRIMARY KEY (id)
+);
+
 CREATE TABLE IF NOT EXISTS ai_reports (
     id INTEGER NOT NULL,
     created_at DATETIME NOT NULL,

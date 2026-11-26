@@ -308,6 +308,24 @@ function PropPanel({ account }: { account: AccountRow }) {
         Balance {currency(p.balance, account.currency)} · peak {currency(p.peak_balance, account.currency)} · rules from{' '}
         {currency(p.initial_balance, account.currency)}
       </div>
+      {account.attempts.length > 0 && (
+        <div className="mt-3 border-t border-border pt-3 text-xs">
+          <div className="mb-1 font-medium text-ink-2">Past attempts</div>
+          <ul className="space-y-0.5 text-muted">
+            {account.attempts.map((a, i) => (
+              <li key={i} className="flex flex-wrap justify-between gap-x-3">
+                <span>
+                  {KIND_LABELS[a.phase]} ·{' '}
+                  <span className={a.result === 'passed' ? 'text-pos' : 'text-neg'}>{a.result}</span>
+                </span>
+                <span>
+                  {dt(a.ended_at)} · {currency(a.balance, account.currency)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </Card>
   )
 }

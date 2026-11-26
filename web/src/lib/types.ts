@@ -206,6 +206,14 @@ export interface PropMetrics {
   attempt_roi: number | null
 }
 
+export interface ChallengeAttempt {
+  phase: AccountKind
+  started_at: string | null
+  ended_at: string
+  result: 'passed' | 'failed'
+  balance: number | null
+}
+
 export interface AccountRow extends AccountMoney {
   id: number
   source: string
@@ -228,6 +236,7 @@ export interface AccountRow extends AccountMoney {
   archived: boolean
   closed_trades: number
   prop: PropMetrics | null
+  attempts: ChallengeAttempt[]
 }
 
 export interface AccountGroup {

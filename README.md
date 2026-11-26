@@ -94,7 +94,8 @@ different:
   trading days are tracked over the current phase too. A profit split and the
   cost of the attempt turn the phase profit into a payout and its ROI, and a
   simulator shows what a hypothetical loss today would do to the daily and
-  drawdown limits.
+  drawdown limits. A phase that is passed or breaches a drawdown rule is logged
+  in the account's attempt history.
 - **AI coach.** Claude Desktop / Claude Code connects through MCP and can read
   the journal, annotate trades, log manual trades, write day notes, set trading
   rules and save reviews. 16 tools and 5 prompts (`weekly_review`,

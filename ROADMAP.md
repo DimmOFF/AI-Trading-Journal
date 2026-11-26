@@ -69,7 +69,7 @@ challenges:
       target is hit (`kind` is set by hand today). `S`
 - [x] **Breach simulator** — "if today were −2%, the challenge would fail":
       the daily and drawdown room left after a hypothetical loss. `S`
-- [ ] **Attempt history** pass/fail per phase, kept across promotions. `M`
+- [x] **Attempt history** pass/fail per phase, kept across promotions. `M`
 
 ## 5. AI / MCP
 
