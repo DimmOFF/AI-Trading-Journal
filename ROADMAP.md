@@ -11,7 +11,7 @@ desktop + `serve` + `mcp` in one exe.
 
 ## 1. Data: the main gap (P0)
 
-- [ ] **Trade and report export** — CSV (and PDF later). Today the data is locked
+- [x] **Trade and report export** — CSV (and PDF later). Today the data is locked
       in `journal.db` with no way out. `S`
 - [x] **Automatic DB backup** — `VACUUM INTO` on startup + 7-day rotation, plus a
       "save a copy" button in Settings. `S`

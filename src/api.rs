@@ -16,7 +16,7 @@ use tower_http::services::ServeDir;
 use tower_http::trace::TraceLayer;
 
 use crate::accounts::{account_overview, delete_account, patch_account};
-use crate::analytics::{group_stats, rows_from_trades, summarize};
+use crate::analytics::{compact_summary, group_stats, rows_from_trades, summarize};
 use crate::behavior::detect;
 use crate::coaching::{dashboard, instrument_breakdown, instrument_detail, resolve_period};
 use crate::config::{claude_desktop_config_path, Config};
@@ -654,6 +654,125 @@ async fn stats_breakdown(State(state): State<AppState>, Query(q): Query<HashMap<
     Ok(Json(value))
 }
 
+/// RFC 4180 cell: quote only when it holds a comma, a quote or a line break.
+fn csv_cell(value: &str) -> String {
+    if value.contains(|c| matches!(c, ',' | '"' | '\n' | '\r')) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
+}
+
+fn csv_field(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        Value::Array(items) => items.iter().map(csv_field).collect::<Vec<_>>().join("; "),
+        other => other.to_string(),
+    }
+}
+
+fn csv_line(cells: &[String]) -> String {
+    cells.iter().map(|c| csv_cell(c)).collect::<Vec<_>>().join(",") + "\r\n"
+}
+
+fn csv_response(name: &str, body: String) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
+            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
+        ],
+        // BOM so Excel opens non-ASCII notes as UTF-8.
+        format!("\u{feff}{body}"),
+    )
+        .into_response()
+}
+
+async fn export_trades(
+    State(state): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Response, ApiError> {
+    let csv = with_conn(&state, move |conn| {
+        let filter = trade_filter(conn, &q)?;
+        let (trades, _) =
+            query_trades(conn, &filter, "-time", None, 0).map_err(ApiError::unprocessable)?;
+        let tz = get_tz(conn);
+        let mut out = csv_line(
+            &[
+                "id", "account_id", "source", "symbol", "instrument", "direction", "status", "volume",
+                "open_time", "close_time", "entry_price", "exit_price", "initial_sl", "initial_tp",
+                "final_sl", "final_tp", "risk_sl", "close_reason", "commission", "swap", "gross_pnl",
+                "net_pnl", "r_multiple", "points", "mfe_points", "mae_points", "holding_seconds",
+                "session", "setup", "emotions", "mistakes", "rating", "followed_plan", "notes",
+            ]
+            .map(String::from),
+        );
+        for trade in &trades {
+            // shortcut: one screenshot COUNT per trade, fine at journal sizes;
+            // batch it if exporting huge histories ever feels slow.
+            let d = trade_to_dict(conn, trade, tz, false).map_err(ApiError::internal)?;
+            let j = &d["journal"];
+            let mut row: Vec<String> = [
+                "id", "account_id", "source", "symbol", "instrument", "direction", "status", "volume",
+                "open_time", "close_time", "entry_price", "exit_price", "initial_sl", "initial_tp",
+                "final_sl", "final_tp", "risk_sl", "close_reason", "commission", "swap", "gross_pnl",
+                "net_pnl", "r_multiple", "points", "mfe_points", "mae_points", "holding_seconds",
+                "session",
+            ]
+            .iter()
+            .map(|key| csv_field(&d[*key]))
+            .collect();
+            for key in ["setup", "emotions", "mistakes", "rating", "followed_plan", "notes"] {
+                row.push(csv_field(&j[key]));
+            }
+            out.push_str(&csv_line(&row));
+        }
+        Ok(out)
+    })
+    .await?;
+    Ok(csv_response("trades.csv", csv))
+}
+
+const REPORT_FIELDS: [&str; 8] = [
+    "trades",
+    "win_rate",
+    "net_pnl",
+    "profit_factor",
+    "expectancy",
+    "avg_r",
+    "avg_win",
+    "avg_loss",
+];
+
+fn report_line(label: &str, values: &Map<String, Value>) -> String {
+    let mut row = vec![label.to_string()];
+    row.extend(REPORT_FIELDS.iter().map(|key| csv_field(values.get(*key).unwrap_or(&Value::Null))));
+    csv_line(&row)
+}
+
+async fn export_report(
+    State(state): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Response, ApiError> {
+    let csv = with_conn(&state, move |conn| {
+        let filter = trade_filter(conn, &q)?;
+        let rows = load_rows(conn, Some(&filter)).map_err(ApiError::internal)?;
+        let groups =
+            group_stats(&rows, "instrument", get_tz(conn)).map_err(ApiError::unprocessable)?;
+        let mut header = vec!["instrument".to_string()];
+        header.extend(REPORT_FIELDS.iter().map(|key| key.to_string()));
+        let mut out = csv_line(&header);
+        for group in &groups {
+            let values = group.as_object().cloned().unwrap_or_default();
+            out.push_str(&report_line(group["key"].as_str().unwrap_or(""), &values));
+        }
+        out.push_str(&report_line("TOTAL", &compact_summary(&rows)));
+        Ok(out)
+    })
+    .await?;
+    Ok(csv_response("report.csv", csv))
+}
+
 async fn insights(State(state): State<AppState>, Query(q): Query<HashMap<String, String>>) -> ApiResult {
     let value = with_conn(&state, move |conn| {
         let filter = trade_filter(conn, &q)?;
@@ -857,6 +976,8 @@ fn api_routes() -> Router<AppState> {
         .route("/dashboard", get(dashboard_route))
         .route("/stats/summary", get(stats_summary))
         .route("/stats/breakdown", get(stats_breakdown))
+        .route("/export/trades.csv", get(export_trades))
+        .route("/export/report.csv", get(export_report))
         .route("/insights", get(insights))
         .route("/behavior", get(behavior))
         .route("/calendar", get(calendar))
@@ -881,5 +1002,29 @@ pub fn router(cfg: Config) -> Router {
         app.nest_service("/assets", ServeDir::new(assets))
     } else {
         app
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn csv_quotes_only_when_needed() {
+        assert_eq!(csv_cell("plain"), "plain");
+        assert_eq!(csv_cell("a,b"), "\"a,b\"");
+        assert_eq!(csv_cell("say \"hi\""), "\"say \"\"hi\"\"\"");
+        assert_eq!(csv_cell("two\nlines"), "\"two\nlines\"");
+        assert_eq!(
+            csv_line(&["a".into(), "b,c".into()]),
+            "a,\"b,c\"\r\n"
+        );
+    }
+
+    #[test]
+    fn csv_fields_flatten_arrays_and_keep_empty_values() {
+        assert_eq!(csv_field(&Value::Null), "");
+        assert_eq!(csv_field(&json!(["Calm", "FOMO"])), "Calm; FOMO");
+        assert_eq!(csv_field(&json!(12.5)), "12.5");
     }
 }

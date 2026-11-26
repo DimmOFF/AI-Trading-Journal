@@ -212,6 +212,11 @@ The app also keeps its own copies:
 - `logs/trading-journal.log` — stderr output and panics, rotated at 5 MB to
   `trading-journal.1.log`. Useful when the windowed build shows nothing.
 
+**Settings → Data → Trades CSV / Report CSV** exports every closed trade (with
+journal tags and notes) or a per-instrument report, for Excel or another
+journal. `GET /api/export/trades.csv` and `GET /api/export/report.csv` accept
+the same filters as the dashboard (`from`, `to`, `account_id`, `instrument`, …).
+
 Environment variables: `TJ_DATA_DIR`, `TJ_MT5_DIR`, `TJ_HOST`, `TJ_PORT`,
 `TJ_WEB_DIST`, `TJ_SYNC_THROTTLE_SECONDS`.
 

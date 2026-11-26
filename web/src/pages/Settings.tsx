@@ -254,6 +254,23 @@ function BackupCard() {
           {backup.data && <span className="break-all text-xs text-pos">{backup.data.file}</span>}
         </div>
         {backup.error && <ErrorBox error={backup.error} />}
+        <p>Every closed trade, or the per-instrument report, as a CSV file for Excel or another journal.</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <a
+            href="/api/export/trades.csv"
+            download
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-border bg-surface-2 px-3.5 text-sm font-medium text-ink transition-colors hover:bg-surface-3"
+          >
+            <Download size={14} /> Trades CSV
+          </a>
+          <a
+            href="/api/export/report.csv"
+            download
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-border bg-surface-2 px-3.5 text-sm font-medium text-ink transition-colors hover:bg-surface-3"
+          >
+            <Download size={14} /> Report CSV
+          </a>
+        </div>
       </div>
     </Card>
   )
