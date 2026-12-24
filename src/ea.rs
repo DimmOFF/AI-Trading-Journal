@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use crate::config::Config;
+use crate::config::{terminals_under, Config};
 
 const SOURCE: &str = include_str!("../mt5/TradeJournalSync.mq5");
 const DEST: &str = "MQL5/Experts/TradeJournal/TradeJournalSync.mq5";
@@ -13,7 +13,7 @@ pub fn install(cfg: &Config) -> Result<Value, String> {
     let terminals = terminals(cfg);
     if terminals.is_empty() {
         return Err(
-            "MetaTrader 5 wasn't found. In MT5 choose File › Open Data Folder, set TJ_MT5_DIR to that folder and retry."
+            "MetaTrader 5 wasn't found. Run MT5 once, or set TJ_MT5_DIR to its Common/Files/TradeJournal folder, and retry."
                 .to_string(),
         );
     }
@@ -37,14 +37,12 @@ fn install_into(terminal: &Path) -> Result<PathBuf, String> {
     Ok(file)
 }
 
-/// MT5 data folders: the configured export folder's terminal plus the ones under `%APPDATA%`.
+/// MT5 data folders: the configured export folder's terminals plus discovered ones.
 fn terminals(cfg: &Config) -> Vec<PathBuf> {
     let mut found = Vec::new();
-    // <terminal>/Common/Files/TradeJournal → <terminal>
-    if let Some(terminal) = cfg.mt5_dir.as_deref().and_then(|dir| dir.ancestors().nth(3)) {
-        if terminal.join("MQL5").is_dir() {
-            found.push(terminal.to_path_buf());
-        }
+    // <terminal>/Common/Files/TradeJournal -> <terminal> holds the instance folders.
+    if let Some(root) = cfg.mt5_dir.as_deref().and_then(|dir| dir.ancestors().nth(3)) {
+        found.extend(terminals_under(root));
     }
     found.extend(crate::config::discover_terminal_dirs());
     found.sort();

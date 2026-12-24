@@ -10,7 +10,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Instant, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Timelike, Utc};
+use chrono::{DateTime, Utc};
 use fs2::FileExt;
 use rusqlite::{named_params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -19,7 +19,7 @@ use crate::config::{discover_mt5_dir, Config};
 use crate::instruments::{asset_class, canonical_symbol, server_ms_to_utc};
 use crate::model::Symbol;
 use crate::position::{build_legs, leg_to_trade_fields, FirstStop, OpenPositionInfo, SymbolSpec, TradeFields};
-use crate::settings::{get_setting, session_for_hour};
+use crate::settings::{get_setting, session_for_time};
 use crate::util::{db_dt, iso_utc, now, parse_dt, round_n};
 
 const TRADE_TYPES: [&str; 2] = ["buy", "sell"];
@@ -205,54 +205,75 @@ fn with_sync_lock<T>(cfg: &Config, f: impl FnOnce() -> T) -> Result<T> {
 }
 
 pub fn sync_mt5(cfg: &Config, conn: &Connection, force: bool) -> Result<SyncResult> {
-    let Some(folder) = discover_mt5_dir(cfg) else {
-        return Ok(no_folder(None));
-    };
-    if !folder.is_dir() {
-        return Ok(no_folder(Some(folder.to_string_lossy().to_string())));
+    let source = get_setting(conn, "mt5_source");
+    let source = source.as_str().unwrap_or("ea");
+    let mut folders: Vec<PathBuf> = Vec::new();
+    if source != "bridge" {
+        if let Some(dir) = discover_mt5_dir(cfg) {
+            folders.push(dir);
+        }
+    }
+    if source != "ea" {
+        folders.push(crate::bridge::folder(cfg));
+    }
+    if !folders.iter().any(|f| f.is_dir()) {
+        let mut result = SyncResult::new(
+            "no_folder",
+            folders.first().map(|f| f.to_string_lossy().to_string()),
+        );
+        result.message = Some(if source == "bridge" {
+            "No MT5 bridge folder yet. It appears once the MT5 terminal is running.".into()
+        } else {
+            "No MT5 export folder yet. Attach the TradeJournalSync EA to a chart in MT5.".into()
+        });
+        return Ok(result);
     }
 
     with_sync_lock(cfg, || -> Result<SyncResult> {
         let mut reader = Reader::new(&cfg.db_path(), force);
-        let mut result = SyncResult::new("ok", Some(folder.to_string_lossy().to_string()));
-        let mut account_files: Vec<PathBuf> = std::fs::read_dir(&folder)
-            .map(|entries| {
-                entries
-                    .flatten()
-                    .map(|e| e.path())
-                    .filter(|p| {
-                        p.file_name()
-                            .and_then(|n| n.to_str())
-                            .map(|n| n.starts_with("account_") && n.ends_with(".json"))
-                            .unwrap_or(false)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        account_files.sort();
-        for account_file in account_files {
-            let Some(data) = reader.json(&account_file) else {
+        let mut result = SyncResult::new("ok", None);
+        for folder in &folders {
+            if !folder.is_dir() {
                 continue;
-            };
-            result.accounts.push(sync_account(conn, &folder, &data, &mut reader)?);
+            }
+            if result.folder.is_none() {
+                result.folder = Some(folder.to_string_lossy().to_string());
+            }
+            let mut account_files: Vec<PathBuf> = std::fs::read_dir(folder)
+                .map(|entries| {
+                    entries
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| {
+                            p.file_name()
+                                .and_then(|n| n.to_str())
+                                .map(|n| n.starts_with("account_") && n.ends_with(".json"))
+                                .unwrap_or(false)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            account_files.sort();
+            for account_file in account_files {
+                let Some(data) = reader.json(&account_file) else {
+                    continue;
+                };
+                result.accounts.push(sync_account(conn, folder, &data, &mut reader)?);
+            }
         }
         reader.commit();
         if let Err(err) = crate::accounts::advance_challenges(conn) {
             tracing::warn!("could not advance challenge phases: {err}");
         }
         if result.accounts.is_empty() {
-            result.message =
-                Some("Export folder found but no account files yet. Is the EA running?".into());
+            result.message = Some(if source == "bridge" {
+                "Bridge folder found but no account files yet. Is the MT5 terminal running?".into()
+            } else {
+                "Export folder found but no account files yet. Is the EA running?".into()
+            });
         }
         Ok(result)
     })?
-}
-
-fn no_folder(folder: Option<String>) -> SyncResult {
-    let mut result = SyncResult::new("no_folder", folder);
-    result.message =
-        Some("No MT5 export folder yet. Attach the TradeJournalSync EA to a chart in MT5.".into());
-    result
 }
 
 /// A deleted account keeps its row as a tombstone so the EA cannot bring it back.
@@ -279,17 +300,37 @@ fn sync_account(conn: &Connection, folder: &Path, data: &Value, reader: &mut Rea
             ea_seen_at: None,
         });
     }
-    let account_id = upsert_account(conn, data)?;
+    // The bridge leaves the offset out while it cannot read the server clock, so
+    // keep the last known one instead of re-reading its files as UTC.
+    let stored_offset: i64 = conn
+        .query_row(
+            "SELECT utc_offset_sec FROM accounts WHERE source = 'mt5' AND login = ?1 AND server IS ?2 LIMIT 1",
+            rusqlite::params![login, str_opt(data.get("server"))],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    let offset = match int(data.get("server_utc_offset")) {
+        // A bridge that could not read the clock wrote 0 in older versions.
+        Some(0) if data.get("ea_version").and_then(Value::as_str) == Some("bridge") => stored_offset,
+        Some(value) => value,
+        None => stored_offset,
+    };
+    let account_id = upsert_account(conn, data, offset)?;
     let (name, ea_seen_at): (String, Option<String>) = conn.query_row(
         "SELECT name, ea_seen_at FROM accounts WHERE id = ?1",
         [account_id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let offset = int(data.get("server_utc_offset")).unwrap_or(0);
     let mode = get_setting(conn, "broker_time_mode")
         .as_str()
         .unwrap_or("auto")
         .to_string();
+    if stored_offset == 0 && offset != 0 {
+        // Files read before the offset was known were stored as UTC; re-time them.
+        retime_deals(conn, account_id, offset, &mode)?;
+        reader.force = true;
+    }
     let mut status = AccountSync {
         login: login.clone(),
         name,
@@ -328,6 +369,8 @@ fn sync_account(conn: &Connection, folder: &Path, data: &Value, reader: &mut Rea
     if reader.changed(&stops_path) {
         touched.extend(upsert_stops(conn, account_id, &stops_path, offset, &mode)?);
     }
+
+    import_candles(conn, folder, &login, account_id, offset, &mode, &mut *reader)?;
 
     let mut open_infos: HashMap<i64, OpenPositionInfo> = HashMap::new();
     let positions_path = folder.join(format!("positions_{login}.json"));
@@ -376,7 +419,7 @@ fn sync_account(conn: &Connection, folder: &Path, data: &Value, reader: &mut Rea
     Ok(status)
 }
 
-fn upsert_account(conn: &Connection, data: &Value) -> Result<i64> {
+fn upsert_account(conn: &Connection, data: &Value, offset: i64) -> Result<i64> {
     let login = login_string(&data["login"]);
     let server = str_opt(data.get("server"));
     let existing: Option<i64> = conn
@@ -391,8 +434,8 @@ fn upsert_account(conn: &Connection, data: &Value) -> Result<i64> {
         None => {
             conn.execute(
                 "INSERT INTO accounts (source, login, server, name, currency, utc_offset_sec, created_at)
-                 VALUES ('mt5', ?1, ?2, ?3, 'USD', 0, ?4)",
-                rusqlite::params![login, server, login, db_dt(&now())],
+                 VALUES ('mt5', ?1, ?2, ?3, 'USD', ?4, ?5)",
+                rusqlite::params![login, server, login, offset, db_dt(&now())],
             )?;
             conn.last_insert_rowid()
         }
@@ -419,7 +462,7 @@ fn upsert_account(conn: &Connection, data: &Value) -> Result<i64> {
             ":name": name,
             ":currency": str_opt(data.get("currency")).unwrap_or_else(|| "USD".into()),
             ":leverage": int(data.get("leverage")),
-            ":offset": int(data.get("server_utc_offset")).unwrap_or(0),
+            ":offset": offset,
             ":margin_mode": str_opt(data.get("margin_mode")),
             ":trade_mode": trade_mode,
             ":balance": num(data.get("balance")),
@@ -429,6 +472,29 @@ fn upsert_account(conn: &Connection, data: &Value) -> Result<i64> {
         },
     )?;
     Ok(id)
+}
+
+/// Re-time a known account after its server offset becomes known: `time_msc`
+/// keeps the raw server timestamp, so the UTC time is recomputed exactly.
+fn retime_deals(conn: &Connection, account_id: i64, offset: i64, mode: &str) -> Result<()> {
+    let rows: Vec<(i64, i64)> = {
+        let mut stmt = conn.prepare("SELECT id, time_msc FROM deals WHERE account_id = ?1 AND time_msc > 0")?;
+        let rows = stmt
+            .query_map([account_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        rows
+    };
+    let mut stmt = conn.prepare("UPDATE deals SET time = ?2 WHERE id = ?1")?;
+    for (id, ms) in rows {
+        stmt.execute(rusqlite::params![id, db_dt(&server_ms_to_utc(ms, offset, mode))])?;
+    }
+    conn.execute(
+        "UPDATE cash_flows SET time = (SELECT d.time FROM deals d
+            WHERE d.account_id = cash_flows.account_id AND d.ticket = cash_flows.ticket)
+         WHERE account_id = ?1 AND ticket IN (SELECT ticket FROM deals WHERE account_id = ?1)",
+        [account_id],
+    )?;
+    Ok(())
 }
 
 fn upsert_symbols(conn: &Connection, account_id: i64, items: &[Value]) -> Result<()> {
@@ -473,10 +539,23 @@ fn insert_deals(
     mode: &str,
 ) -> Result<(HashSet<i64>, i64)> {
     let mut known: HashSet<i64> = HashSet::new();
+    // The stored stop/target, so an already imported deal is touched only when
+    // the new source has a value it lacks. Rewriting them every sync would make
+    // a big account write thousands of rows a minute.
+    let mut stored: HashMap<i64, (Option<f64>, Option<f64>)> = HashMap::new();
     {
-        let mut stmt = conn.prepare("SELECT ticket FROM deals WHERE account_id = ?1")?;
-        let rows = stmt.query_map([account_id], |r| r.get::<_, i64>(0))?;
-        known.extend(rows.flatten());
+        let mut stmt = conn.prepare("SELECT ticket, sl, tp FROM deals WHERE account_id = ?1")?;
+        let rows = stmt.query_map([account_id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, Option<f64>>(1)?,
+                r.get::<_, Option<f64>>(2)?,
+            ))
+        })?;
+        for (ticket, sl, tp) in rows.flatten() {
+            known.insert(ticket);
+            stored.insert(ticket, (sl, tp));
+        }
     }
     let mut touched: HashSet<i64> = HashSet::new();
     let mut added = 0;
@@ -485,6 +564,19 @@ fn insert_deals(
             continue;
         };
         if known.contains(&ticket) {
+            // The bridge has no per-deal SL/TP. When both sources run, the EA's
+            // row must gain them and the bridge must not blank them.
+            let (have_sl, have_tp) = stored.get(&ticket).copied().unwrap_or_default();
+            let sl = num(item.get("sl")).filter(|_| have_sl.is_none());
+            let tp = num(item.get("tp")).filter(|_| have_tp.is_none());
+            if sl.is_some() || tp.is_some() {
+                conn.execute(
+                    "UPDATE deals SET sl = COALESCE(sl, ?3), tp = COALESCE(tp, ?4)
+                     WHERE account_id = ?1 AND ticket = ?2",
+                    rusqlite::params![account_id, ticket, sl, tp],
+                )?;
+                stored.insert(ticket, (have_sl.or(sl), have_tp.or(tp)));
+            }
             continue;
         }
         let time_msc = int(item.get("time_msc"))
@@ -670,8 +762,116 @@ fn upsert_stops(
     Ok(touched)
 }
 
-fn write_trade(
+/// `candles_<login>_<position>.json`: the bars around one position, in server
+/// time, stored in UTC like every other timestamp.
+fn upsert_candles(
     conn: &Connection,
+    account_id: i64,
+    data: &Value,
+    offset: i64,
+    mode: &str,
+) -> Result<()> {
+    let Some(pid) = int(data.get("position_id")) else {
+        return Ok(());
+    };
+    let Some(period) = data.get("period").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    let bars: Vec<Value> = data
+        .get("rates")
+        .and_then(Value::as_array)
+        .map(|rates| rates.iter().filter_map(|r| candle_bar(r, offset, mode)).collect())
+        .unwrap_or_default();
+    if bars.is_empty() {
+        return Ok(());
+    }
+    conn.execute(
+        "INSERT INTO position_candles (account_id, position_id, period, candles) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT (account_id, position_id, period) DO UPDATE SET candles = excluded.candles",
+        rusqlite::params![account_id, pid, period, Value::Array(bars).to_string()],
+    )?;
+    Ok(())
+}
+
+/// One file per closed position and timeframe:
+/// `candles_<login>_<position>_<tf>.json`. Old EA builds wrote a single
+/// `candles_<login>_<position>.json` with the timeframe inside; it is never
+/// refreshed, so once the per-timeframe files exist it is skipped and its row
+/// dropped, otherwise an outdated chart stays on the trade forever.
+///
+/// shortcut: the folder is scanned on every sync; fine at journal sizes,
+/// prune the files or index them if thousands of trades ever feel slow.
+fn import_candles(
+    conn: &Connection,
+    folder: &Path,
+    login: &str,
+    account_id: i64,
+    offset: i64,
+    mode: &str,
+    reader: &mut Reader,
+) -> Result<()> {
+    let prefix = format!("candles_{login}_");
+    let mut files: Vec<(PathBuf, i64, Option<String>)> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(folder) {
+        for path in entries.flatten().map(|e| e.path()) {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            let Some(rest) = name.strip_prefix(&prefix).and_then(|r| r.strip_suffix(".json")) else {
+                continue;
+            };
+            let parsed = match rest.split_once('_') {
+                Some((pid, tf)) => pid.parse().ok().map(|pid| (pid, Some(tf.to_string()))),
+                None => rest.parse().ok().map(|pid| (pid, None)),
+            };
+            if let Some((pid, tf)) = parsed {
+                files.push((path, pid, tf));
+            }
+        }
+    }
+    let mut timed: HashMap<i64, HashSet<String>> = HashMap::new();
+    for (_, pid, tf) in &files {
+        if let Some(tf) = tf {
+            timed.entry(*pid).or_default().insert(tf.clone());
+        }
+    }
+    for (path, pid, tf) in files {
+        if tf.is_none() {
+            if let Some(periods) = timed.get(&pid) {
+                if reader.changed(&path) {
+                    if let Some(data) = reader.json(&path) {
+                        let period = data.get("period").and_then(Value::as_str).unwrap_or_default();
+                        // Only a timeframe the current files no longer carry is
+                        // stale; one that is still exported is left to them.
+                        if !periods.contains(period) {
+                            conn.execute(
+                                "DELETE FROM position_candles WHERE account_id = ?1 AND position_id = ?2 AND period = ?3",
+                                rusqlite::params![account_id, pid, period],
+                            )?;
+                        }
+                    }
+                }
+                continue;
+            }
+        }
+        if reader.changed(&path) {
+            if let Some(data) = reader.json(&path) {
+                upsert_candles(conn, account_id, &data, offset, mode)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `[server seconds, open, high, low, close]` → `[utc seconds, o, h, l, c]`.
+fn candle_bar(rate: &Value, offset: i64, mode: &str) -> Option<Value> {
+    let items = rate.as_array()?;
+    let t = items.first()?.as_i64()?;
+    let nums: Vec<f64> = items.iter().skip(1).filter_map(Value::as_f64).collect();
+    let (open, high, low, close) = (nums.first()?, nums.get(1)?, nums.get(2)?, nums.get(3)?);
+    let utc = server_ms_to_utc(t * 1000, offset, mode);
+    Some(json!([utc.timestamp(), open, high, low, close]))
+}
+
+fn write_trade(    conn: &Connection,
     existing: Option<i64>,
     account_id: i64,
     position_id: i64,
@@ -895,7 +1095,7 @@ pub fn rebuild_positions(
                     },
                     if idx == 0 { first_stops.get(pid) } else { None },
                 );
-                let session = session_for_hour(fields.open_time.hour(), &sessions_cfg);
+                let session = session_for_time(&fields.open_time, &sessions_cfg);
                 write_trade(
                     conn,
                     existing.get(&(*pid, idx)).copied(),
@@ -939,16 +1139,34 @@ fn last_sync_instant() -> Option<Instant> {
 /// Sync and remember the outcome; failures are surfaced in the status, never fatal.
 pub fn run_sync(cfg: &Config, force: bool) -> SyncResult {
     let result = match crate::db::open(cfg) {
-        Ok(conn) => match sync_mt5(cfg, &conn, force) {
-            Ok(result) => result,
-            Err(err) => {
-                tracing::error!("MT5 sync failed: {err:#}");
-                let mut failed =
-                    SyncResult::new("error", discover_mt5_dir(cfg).map(|p| p.to_string_lossy().to_string()));
-                failed.message = Some(format!("{err:#}"));
-                failed
+        Ok(conn) => {
+            // A full rebuild re-exports the bridge's charts with the current
+            // timeframes and candle counts. Their old rows go first, so a
+            // timeframe removed from Settings disappears from old charts too.
+            if force && get_setting(&conn, "mt5_source").as_str() != Some("ea") {
+                match crate::bridge::export_once(cfg, true) {
+                    Ok((login, pids)) => {
+                        for pid in pids {
+                            let _ = conn.execute(
+                                "DELETE FROM position_candles WHERE position_id = ?1 AND account_id IN (SELECT id FROM accounts WHERE login = ?2)",
+                                rusqlite::params![pid, login],
+                            );
+                        }
+                    }
+                    Err(err) => tracing::warn!("MT5 bridge: {err:#}"),
+                }
             }
-        },
+            match sync_mt5(cfg, &conn, force) {
+                Ok(result) => result,
+                Err(err) => {
+                    tracing::error!("MT5 sync failed: {err:#}");
+                    let mut failed =
+                        SyncResult::new("error", discover_mt5_dir(cfg).map(|p| p.to_string_lossy().to_string()));
+                    failed.message = Some(format!("{err:#}"));
+                    failed
+                }
+            }
+        }
         Err(err) => {
             let mut failed = SyncResult::new("error", None);
             failed.message = Some(format!("{err:#}"));
@@ -985,7 +1203,7 @@ pub fn maybe_sync(cfg: &Config) -> Option<SyncResult> {
     Some(run_sync(cfg, false))
 }
 
-/// Sync on start, then whenever the EA rewrites a file (with a 60 s safety poll).
+/// Sync on start, then every 60 s (30 s while nothing is there yet).
 ///
 /// shortcut: polling instead of filesystem events; the mtime cache keeps unchanged files free.
 pub async fn watch_forever(cfg: Config, mut stop: tokio::sync::watch::Receiver<bool>) {
@@ -1025,6 +1243,127 @@ mod tests {
     }
 
     #[test]
+    fn candles_are_stored_in_utc_and_upserted_once() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        conn.execute(
+            "INSERT INTO accounts (source, login, name, currency, utc_offset_sec, created_at)
+             VALUES ('mt5', '42', 'Test', 'USD', 7200, ?1)",
+            [db_dt(&now())],
+        )
+        .unwrap();
+        let file = json!({
+            "position_id": 7,
+            "period": "M15",
+            "rates": [[1764300000, 1.1, 1.2, 1.0, 1.15], [1764300900, 1.15, 1.3, 1.1, 1.25], ["x", 1.0]]
+        });
+        upsert_candles(&conn, 1, &file, 7200, "fixed").unwrap();
+        upsert_candles(&conn, 1, &file, 7200, "fixed").unwrap();
+        let rows: Vec<String> = conn
+            .prepare("SELECT candles FROM position_candles WHERE account_id = 1 AND position_id = 7")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert_eq!(rows.len(), 1, "the same position is stored once");
+        let bars: Value = serde_json::from_str(&rows[0]).unwrap();
+        assert_eq!(bars.as_array().unwrap().len(), 2, "the broken bar is dropped");
+        // Server time is two hours ahead of UTC in this account.
+        assert_eq!(bars[0][0], json!(1764292800));
+        assert_eq!(bars[1][4], json!(1.25));
+    }
+
+    #[test]
+    fn a_stale_single_timeframe_file_is_dropped_once_per_timeframe_files_exist() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        conn.execute(
+            "INSERT INTO accounts (source, login, name, currency, utc_offset_sec, created_at)
+             VALUES ('mt5', '42', 'Test', 'USD', 0, ?1)",
+            [db_dt(&now())],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO position_candles (account_id, position_id, period, candles) VALUES (1, 7, 'M3', '[]')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO position_candles (account_id, position_id, period, candles) VALUES (1, 9, 'M3', '[]')",
+            [],
+        )
+        .unwrap();
+
+        let dir = std::env::temp_dir().join(format!("tj-legacy-candles-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let body = |pid: i64, period: &str| {
+            json!({"position_id": pid, "period": period, "rates": [[1764300000, 1.1, 1.2, 1.0, 1.15]]}).to_string()
+        };
+        std::fs::write(dir.join("candles_42_7.json"), body(7, "M3")).unwrap();
+        std::fs::write(dir.join("candles_42_7_M5.json"), body(7, "M5")).unwrap();
+        std::fs::write(dir.join("candles_42_8.json"), body(8, "M3")).unwrap();
+        std::fs::write(dir.join("candles_42_9.json"), body(9, "M3")).unwrap();
+        std::fs::write(dir.join("candles_42_9_M3.json"), body(9, "M3")).unwrap();
+
+        let mut reader = Reader::new(Path::new("test.db"), true);
+        import_candles(&conn, &dir, "42", 1, 0, "fixed", &mut reader).unwrap();
+
+        let periods = |pid: i64| -> Vec<String> {
+            conn.prepare("SELECT period FROM position_candles WHERE account_id = 1 AND position_id = ?1")
+                .unwrap()
+                .query_map([pid], |r| r.get(0))
+                .unwrap()
+                .flatten()
+                .collect()
+        };
+        assert_eq!(periods(7), vec!["M5"], "the stale M3 chart is gone, the fresh one stays");
+        assert_eq!(periods(8), vec!["M3"], "a legacy file without per-timeframe files still imports");
+        assert_eq!(periods(9), vec!["M3"], "a timeframe the current files still export is kept");
+        let kept: String = conn
+            .query_row(
+                "SELECT candles FROM position_candles WHERE account_id = 1 AND position_id = 9 AND period = 'M3'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_ne!(kept, "[]", "the per-timeframe file refills it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_late_server_offset_re_times_stored_deals() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        conn.execute(
+            "INSERT INTO accounts (source, login, name, currency, utc_offset_sec, created_at)
+             VALUES ('mt5', '42', 'Test', 'USD', 0, ?1)",
+            [db_dt(&now())],
+        )
+        .unwrap();
+        // 17:08 server, stored as if it were UTC before the offset was known.
+        let server_ms = 1795626495560_i64;
+        let wrong = db_dt(&DateTime::<Utc>::from_timestamp_millis(server_ms).unwrap());
+        conn.execute(
+            "INSERT INTO deals (account_id, ticket, time, time_msc, type, entry, volume, price, commission, fee, swap, profit)
+             VALUES (1, 7, ?1, ?2, 'balance', 'in', 0, 1.1, 0, 0, 0, 0)",
+            rusqlite::params![wrong, server_ms],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO cash_flows (account_id, ticket, time, amount, type) VALUES (1, 7, ?1, 10, 'balance')",
+            [wrong],
+        )
+        .unwrap();
+        retime_deals(&conn, 1, 7200, "fixed").unwrap();
+        let time: String = conn.query_row("SELECT time FROM deals WHERE ticket = 7", [], |r| r.get(0)).unwrap();
+        assert_eq!(time, db_dt(&server_ms_to_utc(server_ms, 7200, "fixed")));
+        let flow: String = conn.query_row("SELECT time FROM cash_flows WHERE ticket = 7", [], |r| r.get(0)).unwrap();
+        assert_eq!(flow, time);
+    }
+
+    #[test]
     fn hidden_accounts_are_found_by_login_and_server() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(include_str!("schema.sql")).unwrap();
@@ -1037,5 +1376,34 @@ mod tests {
         assert_eq!(hidden_account(&conn, "42", Some("S")).unwrap().as_deref(), Some("Gone"));
         assert!(hidden_account(&conn, "42", Some("Other")).unwrap().is_none());
         assert!(hidden_account(&conn, "43", Some("S")).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_richer_stop_wins_when_both_sources_report_a_deal() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        conn.execute(
+            "INSERT INTO accounts (source, login, name, currency, utc_offset_sec, created_at)
+             VALUES ('mt5', '42', 'Test', 'USD', 0, ?1)",
+            [db_dt(&now())],
+        )
+        .unwrap();
+        // The bridge has no per-deal SL/TP; the EA's row must fill them in.
+        let bridge = json!([{"ticket": 7, "type": "buy", "entry": "in", "volume": 1.0, "price": 1.1}]);
+        insert_deals(&conn, 1, bridge.as_array().unwrap(), 0, "fixed").unwrap();
+        let ea = json!([{"ticket": 7, "type": "buy", "entry": "in", "volume": 1.0, "price": 1.1, "sl": 1.09, "tp": 1.13}]);
+        let (_, added) = insert_deals(&conn, 1, ea.as_array().unwrap(), 0, "fixed").unwrap();
+        assert_eq!(added, 0);
+        let (sl, tp): (Option<f64>, Option<f64>) = conn
+            .query_row("SELECT sl, tp FROM deals WHERE ticket = 7", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        assert_eq!(sl, Some(1.09));
+        assert_eq!(tp, Some(1.13));
+        // And the bridge's empty row must not blank them again.
+        insert_deals(&conn, 1, bridge.as_array().unwrap(), 0, "fixed").unwrap();
+        let sl: Option<f64> = conn
+            .query_row("SELECT sl FROM deals WHERE ticket = 7", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sl, Some(1.09));
     }
 }

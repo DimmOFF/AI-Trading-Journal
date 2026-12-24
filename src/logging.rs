@@ -51,10 +51,10 @@ pub fn init(data_dir: &Path) {
 fn open_log(data_dir: &Path, max_bytes: u64) -> Option<File> {
     let dir = data_dir.join("logs");
     std::fs::create_dir_all(&dir).ok()?;
-    let path = dir.join("trading-journal.log");
+    let path = dir.join("trading-journal-x.log");
     if std::fs::metadata(&path).map(|m| m.len() > max_bytes).unwrap_or(false) {
         // Keep one previous log; a failed rename only means it keeps growing.
-        let _ = std::fs::rename(&path, dir.join("trading-journal.1.log"));
+        let _ = std::fs::rename(&path, dir.join("trading-journal-x.1.log"));
     }
     OpenOptions::new().create(true).append(true).open(path).ok()
 }
@@ -82,11 +82,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let logs = dir.join("logs");
         std::fs::create_dir_all(&logs).unwrap();
-        std::fs::write(logs.join("trading-journal.log"), vec![b'x'; 10]).unwrap();
+        std::fs::write(logs.join("trading-journal-x.log"), vec![b'x'; 10]).unwrap();
 
         assert!(open_log(&dir, 5).is_some());
-        assert!(logs.join("trading-journal.1.log").exists());
-        assert_eq!(std::fs::metadata(logs.join("trading-journal.log")).unwrap().len(), 0);
+        assert!(logs.join("trading-journal-x.1.log").exists());
+        assert_eq!(std::fs::metadata(logs.join("trading-journal-x.log")).unwrap().len(), 0);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

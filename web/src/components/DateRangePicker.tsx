@@ -12,7 +12,8 @@ import {
 } from 'date-fns'
 import { CalendarRange, ChevronDown } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { PERIODS, rangeLabel, usePeriod } from '../lib/period'
+import { useT } from '../lib/i18n'
+import { PERIODS, rangeLabel, usePeriod, type Range } from '../lib/period'
 
 const iso = (d: Date) => format(d, 'yyyy-MM-dd')
 
@@ -29,9 +30,12 @@ function quickRanges(today: Date): { label: string; from: Date; to: Date }[] {
   ]
 }
 
-/** Rolling presets plus a custom from/to range; the choice applies to every page. */
-export function DateRangePicker() {
-  const { range, setRange } = usePeriod()
+/** Rolling presets plus a custom from/to range; controlled when `range` is passed. */
+export function DateRangePicker({ range: controlled, onChange }: { range?: Range; onChange?: (r: Range) => void }) {
+  const { t } = useT()
+  const global = usePeriod()
+  const range = controlled ?? global.range
+  const setRange = onChange ?? global.setRange
   const [open, setOpen] = useState(false)
   const today = new Date()
   const [from, setFrom] = useState(range.kind === 'custom' ? range.from : iso(startOfMonth(today)))
@@ -61,7 +65,7 @@ export function DateRangePicker() {
 
   return (
     <div ref={ref} className="relative flex items-center gap-2">
-      <div role="radiogroup" aria-label="Period" className="flex rounded-xl border border-border bg-surface/80 p-0.5 backdrop-blur">
+      <div role="radiogroup" aria-label={t('Period')} className="flex rounded-xl border border-border bg-surface/80 p-0.5 backdrop-blur">
         {PERIODS.map((p) => {
           const on = range.kind === 'preset' && range.value === p.value
           return (
@@ -69,14 +73,14 @@ export function DateRangePicker() {
               key={p.value}
               role="radio"
               aria-checked={on}
-              title={p.long}
+              title={t(p.long)}
               onClick={() => setRange({ kind: 'preset', value: p.value })}
               className={clsx(
                 'h-7 rounded-lg px-2.5 text-xs font-medium transition-colors',
                 on ? 'bg-surface-3 text-ink shadow-sm' : 'text-muted hover:text-ink',
               )}
             >
-              {p.label}
+              {t(p.label)}
             </button>
           )
         })}
@@ -92,13 +96,13 @@ export function DateRangePicker() {
           )}
         >
           <CalendarRange size={13} aria-hidden />
-          {custom ? rangeLabel(range) : 'Custom'}
+          {custom ? rangeLabel(range) : t('Custom')}
           <ChevronDown size={12} aria-hidden className={clsx('transition-transform', open && 'rotate-180')} />
         </button>
       </div>
 
       {open && (
-        <div role="dialog" aria-label="Custom date range" className="absolute top-full right-0 z-30 mt-2 w-[min(92vw,420px)] rounded-2xl border border-border bg-surface-2 p-4 shadow-2xl shadow-black/50">
+        <div role="dialog" aria-label={t('Custom date range')} className="absolute top-full right-0 z-30 mt-2 w-[min(92vw,420px)] rounded-2xl border border-border bg-surface-2 p-4 shadow-2xl shadow-black/50">
           <div className="grid grid-cols-[1fr_1.2fr] gap-4">
             <div className="space-y-0.5 border-r border-border pr-3">
               {quickRanges(today).map((q) => (
@@ -107,30 +111,30 @@ export function DateRangePicker() {
                   onClick={() => apply(iso(q.from), iso(q.to))}
                   className="block w-full rounded-lg px-2.5 py-1.5 text-left text-sm text-ink-2 hover:bg-surface-3 hover:text-ink"
                 >
-                  {q.label}
+                  {t(q.label)}
                 </button>
               ))}
             </div>
             <div className="space-y-3">
               <label className="block">
-                <span className="mb-1 block text-xs text-muted">From</span>
+                <span className="mb-1 block text-xs text-muted">{t('From')}</span>
                 <input type="date" value={from} max={to || iso(today)} onChange={(e) => setFrom(e.target.value)} className="w-full rounded-lg border border-border bg-surface px-2.5 py-1.5 text-sm text-ink [color-scheme:dark] focus:border-accent focus:outline-none" />
               </label>
               <label className="block">
-                <span className="mb-1 block text-xs text-muted">To</span>
+                <span className="mb-1 block text-xs text-muted">{t('To')}</span>
                 <input type="date" value={to} min={from} max={iso(today)} onChange={(e) => setTo(e.target.value)} className="w-full rounded-lg border border-border bg-surface px-2.5 py-1.5 text-sm text-ink [color-scheme:dark] focus:border-accent focus:outline-none" />
               </label>
-              {!valid && from && to && <p className="text-xs text-neg">"From" must be on or before "To".</p>}
+              {!valid && from && to && <p className="text-xs text-neg">{t('"From" must be on or before "To".')}</p>}
               <div className="flex justify-end gap-2 pt-1">
                 <button onClick={() => setOpen(false)} className="h-8 rounded-lg px-3 text-sm text-ink-2 hover:bg-surface-3">
-                  Cancel
+                  {t('Cancel')}
                 </button>
                 <button
                   disabled={!valid}
                   onClick={() => apply(from, to)}
                   className="h-8 rounded-lg bg-accent-strong px-3 text-sm font-medium text-white hover:bg-accent disabled:opacity-50"
                 >
-                  Apply
+                  {t('Apply')}
                 </button>
               </div>
             </div>

@@ -70,11 +70,20 @@ export interface Screenshot {
   created_at: string
 }
 
+/** [unix seconds UTC, open, high, low, close] per bar, exported by the EA. */
+export type Candle = [number, number, number, number, number]
+
+export interface CandleSeries {
+  period: string
+  candles: Candle[]
+}
+
 export interface TradeDetail extends Trade {
   screenshots: Screenshot[]
-  account: { id: number; name: string; currency: string }
+  account: { id: number; name: string; currency: string; login: string | null }
   deals: Deal[]
-  flags: { code: string; title: string; severity: Severity }[]
+  flags: Flag[]
+  candles: CandleSeries[]
 }
 
 export interface Summary {
@@ -120,7 +129,9 @@ export interface Group {
 export interface Insight {
   scope: string
   kind: 'positive' | 'negative' | 'neutral'
+  code: string
   text: string
+  vars: Record<string, unknown>
   impact: number
 }
 
@@ -142,6 +153,34 @@ export interface EquityPoint {
   trade_id: number
   pnl: number
   equity: number
+}
+
+export interface RPoint {
+  time: string
+  trade_id: number
+  r: number
+  total_r: number
+}
+
+export interface MonteCarloBucket {
+  key: string
+  paths: number
+}
+
+export interface MonteCarlo {
+  enough: boolean
+  trades: number
+  paths?: number
+  horizon?: number
+  risk_pct: number
+  ruin_pct: number
+  risk_of_ruin?: number
+  dd_p50?: number
+  dd_p95?: number
+  final_p5?: number
+  final_p50?: number
+  buckets?: MonteCarloBucket[]
+  r_curve: RPoint[]
 }
 
 export interface DailyPoint {
@@ -174,7 +213,7 @@ export interface AccountMoney {
   as_of: string | null
 }
 
-export type AccountKind = 'challenge1' | 'challenge2' | 'proplive' | 'real'
+export type AccountKind = 'challenge1' | 'challenge2' | 'proplive' | 'real' | 'demo'
 
 export interface PropMetrics {
   initial_balance: number
@@ -204,6 +243,15 @@ export interface PropMetrics {
   payout: number | null
   attempt_cost: number | null
   attempt_roi: number | null
+  open_positions: number
+  max_positions: number | null
+  positions_ok: boolean | null
+  news_minutes: number | null
+  news_violations: number | null
+  news_ok: boolean | null
+  weekend_rule: boolean | null
+  weekend_violations: number | null
+  weekend_ok: boolean | null
 }
 
 export interface ChallengeAttempt {
@@ -233,6 +281,9 @@ export interface AccountRow extends AccountMoney {
   min_days: number | null
   profit_split_pct: number | null
   challenge_cost: number | null
+  max_positions: number | null
+  news_minutes: number | null
+  weekend_rule: boolean | null
   archived: boolean
   closed_trades: number
   prop: PropMetrics | null
@@ -240,7 +291,7 @@ export interface AccountRow extends AccountMoney {
 }
 
 export interface AccountGroup {
-  key: 'prop_phase' | 'prop_live' | 'real' | 'unclassified' | 'archive'
+  key: 'prop_phase' | 'prop_live' | 'real' | 'demo' | 'unclassified' | 'archive'
   label: string
   currency: string | null
   accounts: number
@@ -319,6 +370,11 @@ export interface MistakeCost {
   trend: { date: string; net_pnl: number }[]
 }
 
+export interface MacroWindow {
+  first: Summary
+  last: Summary
+}
+
 export interface Dashboard {
   period: { from: string | null; to: string | null }
   account: AccountOverview
@@ -355,6 +411,7 @@ export interface Dashboard {
   by_session: Group[]
   by_setup: Group[]
   heatmap: HeatmapCell[]
+  macro: MacroWindow
   r_histogram: HistogramBucket[]
   drawdown: DrawdownStats
   excursions: ExcursionStats
@@ -504,8 +561,12 @@ export interface SyncResult {
 
 export interface Status {
   version: string
+  mt5_source: 'ea' | 'bridge' | 'both'
   mt5_folder: string | null
   mt5_folder_exists: boolean
+  mt5_bridge_folder: string
+  mt5_bridge_exists: boolean
+  bridge: { supported: boolean; running?: boolean; message?: string; offset?: number; last_pass?: number }
   accounts: Account[]
   last_sync: SyncResult | null
   demo: boolean
@@ -515,6 +576,7 @@ export interface SessionDef {
   name: string
   start: number
   end: number
+  timezone: string
 }
 
 export interface PlaybookEntry {
@@ -536,7 +598,38 @@ export interface Settings {
   trading_rules: string
   playbook: PlaybookEntry[]
   broker_time_mode: 'auto' | 'fixed'
+  mt5_source: 'ea' | 'bridge' | 'both'
+  mt5_timeframes: string[]
+  mt5_candles_before: number
+  mt5_candles_after: number
+  mt5_sync_days: number
   fx_rates: Record<string, number>
+  news_notify_minutes: number
+  news_tray_minutes: number
+  news_source: 'forexfactory' | 'tradingview'
+}
+
+export type PeriodRange =
+  | { kind: 'preset'; value: 'week' | 'month' | 'quarter' | 'year' | 'all' }
+  | { kind: 'custom'; from: string; to: string }
+
+/** `<data>/config.json`: UI state that should survive a restart. */
+export interface Prefs {
+  period: PeriodRange | null
+  account_id: number | null
+  account_group: string | null
+  collapsed_groups: string[]
+  chart_tf: string | null
+  chart_position: boolean | null
+  chart_details: boolean | null
+  chart_private: boolean | null
+  chart_planned_tp: boolean | null
+  language: 'en' | 'ru' | null
+  montecarlo_risk: number | null
+  news_range: 'day' | 'week' | 'all' | null
+  news_impacts: string[] | null
+  news_currency: string | null
+  news_currencies: string[] | null
 }
 
 export type Tags = Record<'setup' | 'emotion' | 'mistake', string[]>
@@ -546,4 +639,22 @@ export interface McpConfig {
   claude_desktop: unknown
   claude_desktop_config_path: string
   prompts: string[]
+}
+
+export interface NewsEvent {
+  id: number
+  title: string
+  country: string
+  impact: string
+  time: string
+  forecast: string | null
+  previous: string | null
+  actual: string | null
+  details: string | null
+}
+
+export interface NewsFeed {
+  updated_at: string | null
+  events: NewsEvent[]
+  error: string | null
 }

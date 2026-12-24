@@ -1,0 +1,91 @@
+id: io.github.dimmoff.TradingJournalX
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+command: io.github.dimmoff.TradingJournalX
+
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # MT5 under Wine lives in the home folder and must stay readable.
+  - --filesystem=home
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --filesystem=xdg-run/tray-icon:create
+
+modules:
+  # Tray icon D-Bus bindings; the GNOME runtime does not ship Ayatana.
+  - name: intltool
+    cleanup:
+      - '*'
+    sources:
+      - type: archive
+        url: https://launchpad.net/intltool/trunk/0.51.0/+download/intltool-0.51.0.tar.gz
+        sha256: 67c74d94196b153b774ab9f89b2fa6c6ba79352407037c8c14d5aeb334e959cd
+
+  - name: libayatana-ido
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DENABLE_TESTS=NO
+    sources:
+      - type: git
+        url: https://github.com/AyatanaIndicators/ayatana-ido.git
+        tag: 0.10.4
+
+  - name: libdbusmenu-gtk3
+    buildsystem: autotools
+    build-options:
+      cflags: -Wno-error
+    config-opts:
+      - --with-gtk=3
+      - --disable-dumper
+      - --disable-static
+      - --disable-nls
+    sources:
+      - type: archive
+        url: https://launchpad.net/libdbusmenu/16.04/16.04.0/+download/libdbusmenu-16.04.0.tar.gz
+        sha256: b9cc4a2acd74509435892823607d966d424bd9ad5d0b00938f27240a1bfa878a
+
+  - name: libayatana-indicator
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DENABLE_TESTS=NO
+      - -DENABLE_IDO=YES
+    sources:
+      - type: git
+        url: https://github.com/AyatanaIndicators/libayatana-indicator.git
+        tag: 0.9.4
+
+  - name: libayatana-appindicator
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DENABLE_BINDINGS_MONO=NO
+      - -DENABLE_BINDINGS_VALA=NO
+    sources:
+      - type: git
+        url: https://github.com/AyatanaIndicators/libayatana-appindicator.git
+        tag: 0.5.93
+
+  - name: trading-journal-x
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 TradingJournalX ${FLATPAK_DEST}/bin/TradingJournalX
+      - ln -s TradingJournalX ${FLATPAK_DEST}/bin/io.github.dimmoff.TradingJournalX
+      - install -Dm644 icon-256.png ${FLATPAK_DEST}/share/icons/hicolor/256x256/apps/io.github.dimmoff.TradingJournalX.png
+      - install -Dm644 io.github.dimmoff.TradingJournalX.desktop ${FLATPAK_DEST}/share/applications/io.github.dimmoff.TradingJournalX.desktop
+      - install -Dm644 io.github.dimmoff.TradingJournalX.metainfo.xml ${FLATPAK_DEST}/share/metainfo/io.github.dimmoff.TradingJournalX.metainfo.xml
+      - install -Dm644 LICENSE ${FLATPAK_DEST}/share/licenses/io.github.dimmoff.TradingJournalX/LICENSE
+    sources:
+      - type: file
+        path: TradingJournalX
+      - type: file
+        path: icon-256.png
+      - type: file
+        path: LICENSE
+      - type: file
+        path: io.github.dimmoff.TradingJournalX.desktop
+      - type: file
+        path: io.github.dimmoff.TradingJournalX.metainfo.xml

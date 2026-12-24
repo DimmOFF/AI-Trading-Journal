@@ -32,6 +32,9 @@ CREATE TABLE IF NOT EXISTS accounts (
     phase_started_at DATETIME,
     profit_split_pct FLOAT,
     challenge_cost FLOAT,
+    max_positions INTEGER,
+    news_minutes INTEGER,
+    weekend_rule BOOLEAN,
     PRIMARY KEY (id),
     CONSTRAINT uq_accounts_source_login_server UNIQUE (source, login, server)
 );
@@ -152,6 +155,19 @@ CREATE TABLE IF NOT EXISTS position_stops (
     FOREIGN KEY (account_id) REFERENCES accounts (id) ON DELETE CASCADE
 );
 
+-- A slice of price action around one position, exported by the EA on close:
+-- [unix seconds UTC, open, high, low, close] per bar.
+CREATE TABLE IF NOT EXISTS position_candles (
+    id INTEGER NOT NULL,
+    account_id INTEGER NOT NULL,
+    position_id INTEGER NOT NULL,
+    period VARCHAR(8) NOT NULL,
+    candles JSON NOT NULL,
+    PRIMARY KEY (id),
+    CONSTRAINT uq_position_candles_account_position_period UNIQUE (account_id, position_id, period),
+    FOREIGN KEY (account_id) REFERENCES accounts (id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS symbols (
     id INTEGER NOT NULL,
     account_id INTEGER NOT NULL,
@@ -226,6 +242,31 @@ CREATE TABLE IF NOT EXISTS screenshots (
     FOREIGN KEY (trade_id) REFERENCES trades (id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS ix_screenshots_trade_id ON screenshots (trade_id);
+
+-- The economic calendar is cached locally: the prop news rule needs past
+-- events long after the weekly feed has moved on.
+CREATE TABLE IF NOT EXISTS news_events (
+    id INTEGER NOT NULL,
+    title VARCHAR(256) NOT NULL,
+    country VARCHAR(8) NOT NULL,
+    impact VARCHAR(16) NOT NULL,
+    time DATETIME NOT NULL,
+    forecast VARCHAR(32),
+    previous VARCHAR(32),
+    actual VARCHAR(32),
+    details TEXT,
+    notified_at DATETIME,
+    fetched_at DATETIME NOT NULL,
+    PRIMARY KEY (id),
+    CONSTRAINT uq_news_events_title_country_time UNIQUE (title, country, time)
+);
+CREATE INDEX IF NOT EXISTS ix_news_events_time ON news_events (time);
+
+CREATE TABLE IF NOT EXISTS news_state (
+    key VARCHAR(32) NOT NULL,
+    value TEXT NOT NULL,
+    PRIMARY KEY (key)
+);
 
 CREATE TABLE IF NOT EXISTS trade_journal (
     trade_id INTEGER NOT NULL,

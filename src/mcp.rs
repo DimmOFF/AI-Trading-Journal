@@ -6,18 +6,22 @@
 
 use std::io::{self, BufRead, Write};
 
-use chrono::{Datelike, NaiveDate};
+use base64::Engine as _;
+use chrono::{Datelike, Duration, NaiveDate};
 use chrono_tz::Tz;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{json, Map, Value};
 
+use crate::accounts::account_overview;
 use crate::analytics::{group_stats, summarize, GROUPINGS};
 use crate::behavior::detect;
 use crate::coaching::{coaching_context, instrument_breakdown, resolve_period};
 use crate::config::Config;
 use crate::db;
 use crate::ingest;
-use crate::journal::{day_note_dict, get_day_note, list_tags, set_ai_feedback, update_journal, upsert_day_note};
+use crate::journal::{
+    day_note_dict, day_notes_between, get_day_note, list_tags, set_ai_feedback, update_journal, upsert_day_note,
+};
 use crate::model::{Trade, TRADE_SELECT};
 use crate::reports::save_report;
 use crate::settings::{get_all_settings, update_settings};
@@ -55,6 +59,7 @@ fn needs_sync(tool: &str) -> bool {
             | "get_calendar"
             | "get_behavior_report"
             | "get_coaching_context"
+            | "get_accounts"
     )
 }
 
@@ -98,7 +103,7 @@ impl Server {
             "initialize" => Ok(json!({
                 "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2025-06-18"),
                 "capabilities": {"tools": {"listChanged": false}, "prompts": {"listChanged": false}},
-                "serverInfo": {"name": "trading-journal", "version": env!("CARGO_PKG_VERSION")},
+                "serverInfo": {"name": "trading-journal-x", "version": env!("CARGO_PKG_VERSION")},
                 "instructions": INSTRUCTIONS,
             })),
             "ping" => Ok(json!({})),
@@ -117,10 +122,38 @@ impl Server {
     fn call_tool(&self, params: &Value) -> Result<Value, (i32, String)> {
         let name = params["name"].as_str().unwrap_or_default();
         let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+        if name == "get_screenshot" {
+            return self.screenshot_content(&args);
+        }
         Ok(match self.dispatch(name, &args) {
             Ok(value) => json!({"content": [{"type": "text", "text": value.to_string()}], "isError": false}),
             Err(detail) => json!({"content": [{"type": "text", "text": detail}], "isError": true}),
         })
+    }
+
+    /// Screenshots go back as image blocks so the model can look at the chart.
+    fn screenshot_content(&self, args: &Value) -> Result<Value, (i32, String)> {
+        let trade_id = int_arg(args, "trade_id").ok_or((-32602, "trade_id is required".to_string()))?;
+        let conn = db::open(&self.cfg).map_err(|e| (-32603, format!("{e:#}")))?;
+        let only = int_arg(args, "screenshot_id");
+        let mut content = Vec::new();
+        for shot in screenshots_for(&conn, trade_id) {
+            if only.is_some() && only != Some(shot.id) {
+                continue;
+            }
+            let path = self.cfg.screenshots_dir().join(&shot.filename);
+            let bytes = std::fs::read(&path).map_err(|e| (-32603, format!("reading {}: {e}", path.display())))?;
+            content.push(json!({
+                "type": "image",
+                "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+                "mimeType": mime_of(&shot.filename),
+            }));
+            content.push(json!({"type": "text", "text": shot.caption.unwrap_or_else(|| shot.filename.clone())}));
+        }
+        if content.is_empty() {
+            content.push(json!({"type": "text", "text": format!("Trade {trade_id} has no screenshots")}));
+        }
+        Ok(json!({"content": content, "isError": false}))
     }
 
     fn dispatch(&self, name: &str, args: &Value) -> Result<Value, String> {
@@ -142,6 +175,8 @@ impl Server {
             "get_calendar" => get_calendar(&conn, args),
             "get_behavior_report" => get_behavior_report(&conn, args),
             "get_coaching_context" => get_coaching_context(&conn, args),
+            "get_accounts" => Ok(account_overview(&conn, None)),
+            "get_day_notes" => get_day_notes(&conn, args),
             "save_ai_report" => save_ai_report(&conn, &self.cfg, args),
             "save_trade_feedback" => save_trade_feedback(&conn, &self.cfg, args),
             "sync_mt5" => Ok(ingest::run_sync(&self.cfg, bool_arg(args, "force").unwrap_or(false)).as_dict()),
@@ -185,6 +220,16 @@ fn date_arg(args: &Value, key: &str) -> Result<Option<NaiveDate>, String> {
 
 fn view(cfg: &Config, path: &str) -> String {
     format!("http://{}:{}{path}", cfg.host, cfg.port)
+}
+
+/// Screenshots keep their type in the file extension.
+fn mime_of(filename: &str) -> &'static str {
+    match filename.rsplit('.').next() {
+        Some("png") => "image/png",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        _ => "image/jpeg",
+    }
 }
 
 fn period_filter(conn: &Connection, args: &Value, default: Option<&str>) -> Result<TradeFilter, String> {
@@ -556,6 +601,34 @@ fn get_coaching_context(conn: &Connection, args: &Value) -> Result<Value, String
     )
 }
 
+/// Day notes are written by the user and by coaching, so the model can read
+/// back what was planned and reviewed.
+fn get_day_notes(conn: &Connection, args: &Value) -> Result<Value, String> {
+    let tz = get_tz(conn);
+    let today = today(tz);
+    let (from, to) = resolve_period(
+        str_arg(args, "period"),
+        date_arg(args, "date_from")?,
+        date_arg(args, "date_to")?,
+        today,
+    );
+    let from = from.unwrap_or(today - Duration::days(30));
+    let to = to.unwrap_or(today);
+    let notes: Vec<Value> = day_notes_between(conn, from, to)
+        .iter()
+        .map(|n| {
+            json!({
+                "date": db_date(n.date),
+                "pre_session_plan": n.pre_session_plan,
+                "post_session_review": n.post_session_review,
+                "mood": n.mood,
+                "rules_followed": n.rules_followed,
+            })
+        })
+        .collect();
+    Ok(json!({"from": db_date(from), "to": db_date(to), "notes": notes}))
+}
+
 // Writing analysis back ------------------------------------------------------
 
 fn save_ai_report(conn: &Connection, cfg: &Config, args: &Value) -> Result<Value, String> {
@@ -764,6 +837,38 @@ fn tools() -> Vec<Value> {
     ));
 
     out.push(tool(
+        "get_accounts",
+        "Accounts with balances, deposits, return, prop rules and their status (target, drawdown, consistency, trading days, open positions, payout) and past attempts.",
+        Map::new(),
+        &[],
+    ));
+
+    out.push(tool(
+        "get_day_notes",
+        "The day notes in a period: pre-session plan, post-session review, mood and whether the rules were followed.",
+        obj(json!({
+            "period": {
+                "type": "string",
+                "enum": ["week", "month", "quarter", "year", "all"],
+                "description": "Rolling window ending today; defaults to the last 30 days",
+            },
+            "date_from": {"type": "string", "description": "YYYY-MM-DD"},
+            "date_to": {"type": "string", "description": "YYYY-MM-DD"},
+        })),
+        &[],
+    ));
+
+    out.push(tool(
+        "get_screenshot",
+        "The chart screenshots of a trade as images, each followed by its caption.",
+        obj(json!({
+            "trade_id": {"type": "integer"},
+            "screenshot_id": {"type": "integer", "description": "Only this screenshot; by default all of the trade's"},
+        })),
+        &["trade_id"],
+    ));
+
+    out.push(tool(
         "save_ai_report",
         "Save a coaching review so it shows in the web app (AI Coach page and each instrument's page). Every claim should be backed by numbers from the journal.",
         obj(json!({
@@ -964,7 +1069,7 @@ mod tests {
             }))
             .unwrap();
         assert_eq!(reply["result"]["protocolVersion"], "2025-06-18");
-        assert_eq!(reply["result"]["serverInfo"]["name"], "trading-journal");
+        assert_eq!(reply["result"]["serverInfo"]["name"], "trading-journal-x");
         assert!(reply["result"]["capabilities"]["tools"].is_object());
         assert!(reply["result"]["instructions"].as_str().unwrap().contains("annotate_trade"));
 
@@ -992,13 +1097,16 @@ mod tests {
             "get_calendar",
             "get_behavior_report",
             "get_coaching_context",
+            "get_accounts",
+            "get_day_notes",
+            "get_screenshot",
             "save_ai_report",
             "save_trade_feedback",
             "sync_mt5",
         ] {
             assert!(names.iter().any(|n| n == name), "{name} is missing");
         }
-        assert_eq!(names.len(), 16);
+        assert_eq!(names.len(), 19);
 
         let prompts: Vec<String> = prompts()
             .as_array()
@@ -1076,6 +1184,10 @@ mod tests {
 
         let note = call(&server, "write_day_note", json!({"day": "2026-11-20", "mood": "focused"}));
         assert_eq!(note["mood"], "focused");
+        let notes = call(&server, "get_day_notes", json!({"date_from": "2026-11-01", "date_to": "2026-11-30"}));
+        assert_eq!(notes["notes"][0]["mood"], "focused");
+        let accounts = call(&server, "get_accounts", json!({}));
+        assert!(accounts["accounts"].as_array().unwrap().iter().any(|a| a["source"] == "manual"));
 
         let report = call(
             &server,
@@ -1100,6 +1212,49 @@ mod tests {
         assert_eq!(feedback["saved"], id);
         let detail = call(&server, "get_trade", json!({"trade_id": id}));
         assert_eq!(detail["journal"]["ai_feedback"], "Good stop.");
+    }
+
+    #[test]
+    fn screenshots_are_returned_as_images() {
+        let server = server("shots");
+        let logged = call(
+            &server,
+            "log_trade",
+            json!({"symbol": "EURUSD", "direction": "long", "entry_price": 1.1, "volume": 0.1}),
+        );
+        let id = logged["trade"]["id"].as_i64().unwrap();
+
+        let empty = server
+            .handle(&json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "get_screenshot", "arguments": {"trade_id": id}},
+            }))
+            .unwrap();
+        assert_eq!(empty["result"]["isError"], false);
+        assert!(empty["result"]["content"][0]["text"].as_str().unwrap().contains("no screenshots"));
+
+        let dir = server.cfg.screenshots_dir().join(id.to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("shot.png"), b"png-bytes").unwrap();
+        let conn = crate::db::open(&server.cfg).unwrap();
+        conn.execute(
+            "INSERT INTO screenshots (trade_id, filename, caption, created_at)
+             VALUES (?1, ?2, 'Chart', datetime('now'))",
+            rusqlite::params![id, format!("{id}/shot.png")],
+        )
+        .unwrap();
+
+        let reply = server
+            .handle(&json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": {"name": "get_screenshot", "arguments": {"trade_id": id}},
+            }))
+            .unwrap();
+        let content = reply["result"]["content"].as_array().unwrap();
+        assert_eq!(content[0]["type"], "image");
+        assert_eq!(content[0]["mimeType"], "image/png");
+        assert_eq!(content[0]["data"], "cG5nLWJ5dGVz");
+        assert_eq!(content[1]["text"], "Chart");
     }
 
     #[test]

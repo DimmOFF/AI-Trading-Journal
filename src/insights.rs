@@ -16,7 +16,10 @@ const MIN_SLICE: usize = 3; // trades a slice needs before it is worth commentin
 pub struct Insight {
     pub scope: String,
     pub kind: &'static str,
+    /// Template id and numbers the frontend uses to rebuild the text in Russian.
+    pub code: &'static str,
     pub text: String,
+    pub vars: Value,
     pub impact: f64,
 }
 
@@ -25,7 +28,9 @@ impl Insight {
         json!({
             "scope": self.scope,
             "kind": self.kind,
+            "code": self.code,
             "text": self.text,
+            "vars": self.vars,
             "impact": round_n(self.impact, 2),
         })
     }
@@ -79,6 +84,7 @@ fn _best_worst(scope: &str, rows: &[TradeRow], by: &str, label: &str, tz: Tz) ->
         out.push(Insight {
             scope: scope.into(),
             kind: "negative",
+            code: "slice_both",
             text: format!(
                 "{}: {} is {} ({} win rate, {} trades) while {} is {} ({}).",
                 capitalize(label),
@@ -90,6 +96,16 @@ fn _best_worst(scope: &str, rows: &[TradeRow], by: &str, label: &str, tz: Tz) ->
                 _m(net(best)),
                 _pct(best["win_rate"].as_f64())
             ),
+            vars: json!({
+                "label": label,
+                "worst": worst["key"],
+                "worst_net": net(worst),
+                "worst_wr": worst["win_rate"],
+                "worst_trades": worst["trades"],
+                "best": best["key"],
+                "best_net": net(best),
+                "best_wr": best["win_rate"],
+            }),
             impact: net(worst).abs(),
         });
     } else if net(worst) < 0.0 {
@@ -99,6 +115,7 @@ fn _best_worst(scope: &str, rows: &[TradeRow], by: &str, label: &str, tz: Tz) ->
             out.push(Insight {
                 scope: scope.into(),
                 kind: "negative",
+                code: "slice_worst",
                 text: format!(
                     "{}: {} accounts for {} ({:.0}% of the losses; {} win rate, {} trades). Least bad: {} at {}.",
                     capitalize(label),
@@ -110,6 +127,16 @@ fn _best_worst(scope: &str, rows: &[TradeRow], by: &str, label: &str, tz: Tz) ->
                     best["key"].as_str().unwrap_or(""),
                     _m(net(best))
                 ),
+                vars: json!({
+                    "label": label,
+                    "worst": worst["key"],
+                    "net": net(worst),
+                    "share": share * 100.0,
+                    "wr": worst["win_rate"],
+                    "trades": worst["trades"],
+                    "best": best["key"],
+                    "best_net": net(best),
+                }),
                 impact: net(worst).abs(),
             });
         }
@@ -117,6 +144,7 @@ fn _best_worst(scope: &str, rows: &[TradeRow], by: &str, label: &str, tz: Tz) ->
         out.push(Insight {
             scope: scope.into(),
             kind: "positive",
+            code: "slice_best",
             text: format!(
                 "Best {}: {} at {} ({} win rate, {} trades).",
                 label,
@@ -125,6 +153,13 @@ fn _best_worst(scope: &str, rows: &[TradeRow], by: &str, label: &str, tz: Tz) ->
                 _pct(best["win_rate"].as_f64()),
                 best["trades"].as_i64().unwrap_or(0)
             ),
+            vars: json!({
+                "label": label,
+                "key": best["key"],
+                "net": net(best),
+                "wr": best["win_rate"],
+                "trades": best["trades"],
+            }),
             impact: net(best),
         });
     }
@@ -140,13 +175,12 @@ pub fn insights_for(scope: &str, rows: &[TradeRow], tz: Tz) -> Vec<Insight> {
     let mut out: Vec<Insight> = Vec::new();
 
     let verdict = instrument_verdict(&s);
-    let pf = s["profit_factor"]
-        .as_f64()
-        .filter(|v| *v != 0.0)
+    let pf_num = s["profit_factor"].as_f64().filter(|v| *v != 0.0);
+    let pf = pf_num
         .map(|v| format!(", profit factor {}", fmt_num(v, 2)))
         .unwrap_or_default();
-    let exp = s["expectancy"]
-        .as_f64()
+    let exp_num = s["expectancy"].as_f64();
+    let exp = exp_num
         .map(|v| format!(", expectancy {}/trade", _m(v)))
         .unwrap_or_default();
     out.push(Insight {
@@ -156,6 +190,7 @@ pub fn insights_for(scope: &str, rows: &[TradeRow], tz: Tz) -> Vec<Insight> {
             "leaking" => "negative",
             _ => "neutral",
         },
+        code: "summary",
         text: format!(
             "{} trades, {} win rate, net {}{}{}.",
             n as i64,
@@ -164,6 +199,13 @@ pub fn insights_for(scope: &str, rows: &[TradeRow], tz: Tz) -> Vec<Insight> {
             pf,
             exp
         ),
+        vars: json!({
+            "trades": n as i64,
+            "wr": s["win_rate"],
+            "net": s["net_pnl"],
+            "pf": pf_num,
+            "exp": exp_num,
+        }),
         impact: s["net_pnl"].as_f64().unwrap_or(0.0).abs(),
     });
 
@@ -183,6 +225,7 @@ pub fn insights_for(scope: &str, rows: &[TradeRow], tz: Tz) -> Vec<Insight> {
                 out.push(Insight {
                     scope: scope.into(),
                     kind: "negative",
+                    code: "payoff_low",
                     text: format!(
                         "Average win {} vs average loss {} (payoff {}). At this payoff you need a {} win rate just to break even.",
                         _m(avg_win.unwrap_or(0.0)),
@@ -190,13 +233,21 @@ pub fn insights_for(scope: &str, rows: &[TradeRow], tz: Tz) -> Vec<Insight> {
                         fmt_num(payoff, 2),
                         _pct(breakeven_wr)
                     ),
+                    vars: json!({
+                        "win": avg_win,
+                        "loss": avg_loss,
+                        "payoff": payoff,
+                        "breakeven": breakeven_wr,
+                    }),
                     impact: s["gross_loss"].as_f64().unwrap_or(0.0).abs() * 0.2,
                 });
             } else if payoff >= 1.5 {
                 out.push(Insight {
                     scope: scope.into(),
                     kind: "positive",
+                    code: "payoff_high",
                     text: format!("Winners are {}x the size of losers on average.", fmt_num(payoff, 1)),
+                    vars: json!({"payoff": payoff}),
                     impact: s["gross_profit"].as_f64().unwrap_or(0.0) * 0.1,
                 });
             }
@@ -227,12 +278,18 @@ pub fn insights_for(scope: &str, rows: &[TradeRow], tz: Tz) -> Vec<Insight> {
             out.push(Insight {
                 scope: scope.into(),
                 kind: "negative",
+                code: "manual_exits",
                 text: format!(
                     "Winners you close by hand average {}R; winners that reach TP average {}R. {} manual exits may be leaving R on the table.",
                     fmt_num(avg_manual, 2),
                     fmt_num(avg_tp, 2),
                     manual_wins.len()
                 ),
+                vars: json!({
+                    "manual": avg_manual,
+                    "tp": avg_tp,
+                    "n": manual_wins.len(),
+                }),
                 impact: manual_wins.iter().map(|r| r.net_pnl).sum::<f64>() * 0.3,
             });
         }
@@ -243,10 +300,12 @@ pub fn insights_for(scope: &str, rows: &[TradeRow], tz: Tz) -> Vec<Insight> {
             out.push(Insight {
                 scope: scope.into(),
                 kind: "neutral",
+                code: "stop_share",
                 text: format!(
                     "{:.0}% of trades end at the stop-loss. Check whether stops sit at obvious levels or entries are early.",
                     sl_trades / n * 100.0
                 ),
+                vars: json!({"pct": sl_trades / n * 100.0}),
                 impact: sl["net_pnl"].as_f64().unwrap_or(0.0).abs() * 0.2,
             });
         }
@@ -265,7 +324,9 @@ pub fn insights_for(scope: &str, rows: &[TradeRow], tz: Tz) -> Vec<Insight> {
         out.push(Insight {
             scope: scope.into(),
             kind: if avg_cap < 0.5 { "negative" } else { "positive" },
+            code: "capture",
             text: format!("Winners keep {:.0}% of their best open profit on average.", avg_cap * 100.0),
+            vars: json!({"pct": avg_cap * 100.0}),
             impact: s["gross_profit"].as_f64().unwrap_or(0.0) * (1.0 - avg_cap) * 0.3,
         });
     }
@@ -278,10 +339,12 @@ pub fn insights_for(scope: &str, rows: &[TradeRow], tz: Tz) -> Vec<Insight> {
             out.push(Insight {
                 scope: scope.into(),
                 kind: "negative",
+                code: "hold_losers",
                 text: format!(
                     "Losers are held {:.0} min vs {:.0} min for winners — cutting losers sooner would help.",
                     hl, hw
                 ),
+                vars: json!({"loss": hl, "win": hw}),
                 impact: s["gross_loss"].as_f64().unwrap_or(0.0).abs() * 0.2,
             });
         }
@@ -309,6 +372,7 @@ pub fn insights_for(scope: &str, rows: &[TradeRow], tz: Tz) -> Vec<Insight> {
                 out.push(Insight {
                     scope: scope.into(),
                     kind: "negative",
+                    code: "tagged",
                     text: format!(
                         "Trades tagged '{}' ({}): {} trades, net {}, {} win rate.",
                         key,
@@ -317,6 +381,13 @@ pub fn insights_for(scope: &str, rows: &[TradeRow], tz: Tz) -> Vec<Insight> {
                         _m(net),
                         _pct(g["win_rate"].as_f64())
                     ),
+                    vars: json!({
+                        "key": key,
+                        "by": by,
+                        "trades": g["trades"],
+                        "net": net,
+                        "wr": g["win_rate"],
+                    }),
                     impact: net.abs(),
                 });
             }
@@ -360,6 +431,7 @@ pub fn overall_insights(rows: &[TradeRow], tz: Tz, limit: usize) -> Vec<Insight>
             out.push(Insight {
                 scope: "overall".into(),
                 kind: "negative",
+                code: "biggest_leak",
                 text: format!(
                     "{} is your biggest leak at {} over {} trades; {} is your best at {}.",
                     worst["key"].as_str().unwrap_or(""),
@@ -368,6 +440,13 @@ pub fn overall_insights(rows: &[TradeRow], tz: Tz, limit: usize) -> Vec<Insight>
                     best["key"].as_str().unwrap_or(""),
                     _m(best["net_pnl"].as_f64().unwrap_or(0.0))
                 ),
+                vars: json!({
+                    "worst": worst["key"],
+                    "net": worst_net,
+                    "trades": worst["trades"],
+                    "best": best["key"],
+                    "best_net": best["net_pnl"],
+                }),
                 impact: worst_net.abs(),
             });
         }

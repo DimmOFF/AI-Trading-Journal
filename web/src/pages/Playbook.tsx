@@ -4,6 +4,7 @@ import { BookOpen, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Button, Card, Empty, ErrorBox, Field, PageHeader, Spinner, inputCls } from '../components/ui'
 import { api } from '../lib/api'
+import { useT } from '../lib/i18n'
 import type { PlaybookEntry, Settings } from '../lib/types'
 
 const toText = (items: string[]) => items.join('\n')
@@ -30,52 +31,53 @@ function EntryCard({
   onRemove: () => void
   onCheck: (key: string, value: boolean) => void
 }) {
+  const { t: tr } = useT()
   const items = entry.checklist.filter((item) => item.trim())
   return (
     <Card
-      title={entry.setup.trim() || 'Untitled setup'}
+      title={entry.setup.trim() || tr('Untitled setup')}
       icon={BookOpen}
       action={
         editing ? (
-          <Button size="sm" variant="danger" onClick={onRemove} aria-label={`Remove ${entry.setup || 'setup'}`}>
-            <Trash2 size={13} /> Remove
+          <Button size="sm" variant="danger" onClick={onRemove} aria-label={tr('Remove {name}', { name: entry.setup || tr('setup') })}>
+            <Trash2 size={13} /> {tr('Remove')}
           </Button>
         ) : undefined
       }
     >
       {editing ? (
         <div className="space-y-3">
-          <Field label="Setup">
+          <Field label={tr('Setup')}>
             <input
               className={inputCls}
               value={entry.setup}
               onChange={(e) => onChange({ ...entry, setup: e.target.value })}
-              placeholder="Breakout"
+              placeholder={tr('Breakout')}
             />
           </Field>
-          <Field label="Entry rules">
+          <Field label={tr('Entry rules')}>
             <textarea
               className={inputCls}
               rows={3}
               value={entry.rules}
               onChange={(e) => onChange({ ...entry, rules: e.target.value })}
-              placeholder="When to take it, and when to skip it."
+              placeholder={tr('When to take it, and when to skip it.')}
             />
           </Field>
-          <Field label="Checklist" hint="One item per line.">
+          <Field label={tr('Checklist')} hint={tr('One item per line.')}>
             <textarea
               className={inputCls}
               rows={4}
               value={toText(entry.checklist)}
               onChange={(e) => onChange({ ...entry, checklist: e.target.value.split('\n') })}
-              placeholder={'Higher-timeframe bias agrees\nRisk at or below 1%\nNo news in the next 30 minutes'}
+              placeholder={tr('Higher-timeframe bias agrees\nRisk at or below 1%\nNo news in the next 30 minutes')}
             />
           </Field>
         </div>
       ) : (
         <>
           <p className={clsx('whitespace-pre-line text-sm', entry.rules.trim() ? 'text-ink-2' : 'text-muted')}>
-            {entry.rules.trim() || 'No entry rules yet.'}
+            {entry.rules.trim() || tr('No entry rules yet.')}
           </p>
           {items.length > 0 && (
             <ul className="mt-4 space-y-2">
@@ -104,6 +106,7 @@ function EntryCard({
 }
 
 export function PlaybookPage() {
+  const { t: tr } = useT()
   const qc = useQueryClient()
   const { data, isLoading, error } = useQuery({ queryKey: ['settings'], queryFn: api.settings })
   const [draft, setDraft] = useState<PlaybookEntry[] | null>(null)
@@ -140,19 +143,19 @@ export function PlaybookPage() {
 
   return (
     <>
-      <PageHeader title="Playbook" sub="Your setups, their entry rules and the checklist to run before a trade.">
+      <PageHeader title={tr('Playbook')} sub={tr('Your setups, their entry rules and the checklist to run before a trade.')}>
         {editing ? (
           <>
             <Button variant="ghost" onClick={cancel}>
-              Cancel
+              {tr('Cancel')}
             </Button>
             <Button variant="primary" onClick={() => save.mutate(entries)} disabled={save.isPending}>
-              Save
+              {tr('Save')}
             </Button>
           </>
         ) : (
           <Button onClick={startEdit}>
-            <Pencil size={14} /> Edit
+            <Pencil size={14} /> {tr('Edit')}
           </Button>
         )}
       </PageHeader>
@@ -160,8 +163,8 @@ export function PlaybookPage() {
       {error && <ErrorBox error={error} />}
       {save.error && <ErrorBox error={save.error} />}
       {data && entries.length === 0 && (
-        <Empty title="No setups in the playbook yet" icon={BookOpen}>
-          Add the setups you actually trade, with their entry rules and a checklist to run before entering.
+        <Empty title={tr('No setups in the playbook yet')} icon={BookOpen}>
+          {tr('Add the setups you actually trade, with their entry rules and a checklist to run before entering.')}
         </Empty>
       )}
       {entries.length > 0 && (
@@ -183,7 +186,7 @@ export function PlaybookPage() {
       {editing && (
         <div className="mt-4">
           <Button onClick={() => setDraft([...entries, { setup: '', rules: '', checklist: [] }])}>
-            <Plus size={14} /> Add setup
+            <Plus size={14} /> {tr('Add setup')}
           </Button>
         </div>
       )}

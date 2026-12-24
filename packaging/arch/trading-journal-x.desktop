@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Trading Journal X
+Comment=MT5 trading journal and AI coach
+Exec=TradingJournalX
+Icon=trading-journal-x
+Terminal=false
+Categories=Office;Finance;
+StartupNotify=true
+StartupWMClass=TradingJournalX

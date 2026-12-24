@@ -27,6 +27,7 @@ use crate::journal::{
     upsert_day_note, IMAGE_TYPES,
 };
 use crate::model::{AIReport, Account, Screenshot, Trade, TRADE_SELECT};
+use crate::prefs;
 use crate::reports::{list_reports, report_dict};
 use crate::settings::{get_all_settings, update_settings};
 use crate::trades::{
@@ -100,6 +101,23 @@ fn text_param(q: &HashMap<String, String>, key: &str) -> Option<String> {
     q.get(key).filter(|s| !s.is_empty()).cloned()
 }
 
+/// `account_ids=1,2` selects a group of accounts; the older single
+/// `account_id` still works for one-off links.
+fn account_scope(q: &HashMap<String, String>) -> Result<Option<Vec<i64>>, ApiError> {
+    if let Some(list) = text_param(q, "account_ids") {
+        let ids = list
+            .split(',')
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().parse::<i64>().map_err(|_| ApiError::unprocessable("account_ids must be numbers")))
+            .collect::<Result<Vec<_>, _>>()?;
+        return Ok(Some(ids));
+    }
+    text_param(q, "account_id")
+        .map(|s| s.parse::<i64>().map_err(|_| ApiError::unprocessable("account_id must be a number")))
+        .transpose()
+        .map(|id| id.map(|id| vec![id]))
+}
+
 fn trade_filter(conn: &Connection, q: &HashMap<String, String>) -> Result<TradeFilter, ApiError> {
     let date_from = text_param(q, "from").map(|s| parse_date(&s)).transpose()?;
     let date_to = text_param(q, "to").map(|s| parse_date(&s)).transpose()?;
@@ -120,9 +138,19 @@ fn trade_filter(conn: &Connection, q: &HashMap<String, String>) -> Result<TradeF
         Some(s) if s.is_empty() || s == "all" => None,
         Some(s) => Some(s.clone()),
     };
-    let account_id = text_param(q, "account_id")
-        .map(|s| s.parse::<i64>().map_err(|_| ApiError::unprocessable("account_id must be a number")))
+    let account_ids = account_scope(q)?;
+    let weekday = text_param(q, "weekday")
+        .map(|s| s.parse::<u32>().map_err(|_| ApiError::unprocessable("weekday must be 0-6")))
         .transpose()?;
+    if weekday.is_some_and(|w| w > 6) {
+        return Err(ApiError::unprocessable("weekday must be 0-6"));
+    }
+    let hour = text_param(q, "hour")
+        .map(|s| s.parse::<u32>().map_err(|_| ApiError::unprocessable("hour must be 0-23")))
+        .transpose()?;
+    if hour.is_some_and(|h| h > 23) {
+        return Err(ApiError::unprocessable("hour must be 0-23"));
+    }
     Ok(TradeFilter {
         date_from: from,
         date_to: to,
@@ -135,7 +163,9 @@ fn trade_filter(conn: &Connection, q: &HashMap<String, String>) -> Result<TradeF
         mistake: text_param(q, "mistake"),
         source: text_param(q, "source"),
         session: text_param(q, "session"),
-        account_id,
+        weekday,
+        hour,
+        account_ids,
         search: text_param(q, "q"),
     })
 }
@@ -165,10 +195,59 @@ fn trade_detail(conn: &Connection, trade: &Trade) -> Result<Value, ApiError> {
     let flags: Vec<Value> = detect(&rows, &get_all_settings(conn), tz)
         .iter()
         .filter(|flag| flag.trade_ids.contains(&trade.id))
-        .map(|flag| json!({"code": flag.code, "title": flag.title, "severity": flag.severity}))
+        .map(|flag| flag.to_dict(50))
         .collect();
     detail["flags"] = Value::Array(flags);
+    detail["candles"] = candles_for(conn, trade).map_err(ApiError::internal)?;
     Ok(detail)
+}
+
+/// The price slices the EA exported when this position closed, shortest
+/// timeframe first.
+fn candles_for(conn: &Connection, trade: &Trade) -> Result<Value, String> {
+    let Some(position_id) = trade.position_id else {
+        return Ok(Value::Array(Vec::new()));
+    };
+    let mut stmt = conn
+        .prepare(
+            "SELECT period, candles FROM position_candles WHERE account_id = ?1 AND position_id = ?2",
+        )
+        .map_err(|e| e.to_string())?;
+    let mut rows: Vec<(String, String)> = stmt
+        .query_map(rusqlite::params![trade.account_id, position_id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .collect();
+    rows.sort_by_key(|(period, _)| period_seconds(period));
+    let series: Vec<Value> = rows
+        .into_iter()
+        .map(|(period, candles)| {
+            json!({
+                "period": period,
+                "candles": serde_json::from_str::<Value>(&candles).unwrap_or(Value::Array(Vec::new())),
+            })
+        })
+        .collect();
+    Ok(Value::Array(series))
+}
+
+/// `M15` → 900, `H1` → 3600, `D1` → 86400; an unknown name sorts first.
+fn period_seconds(name: &str) -> i64 {
+    let (Some(unit), Some(rest)) = (name.get(..1), name.get(1..)) else {
+        return 0;
+    };
+    let Ok(n) = rest.parse::<i64>() else {
+        return 0;
+    };
+    match unit {
+        "M" => n * 60,
+        "H" => n * 3600,
+        "D" => n * 86_400,
+        "W" => n * 7 * 86_400,
+        _ => 0,
+    }
 }
 
 // System --------------------------------------------------------------------
@@ -202,10 +281,15 @@ async fn status(State(state): State<AppState>) -> ApiResult {
             })
             .collect();
         let folder = crate::config::discover_mt5_dir(&cfg);
+        let bridge_folder = crate::bridge::folder(&cfg);
         Ok(json!({
             "version": env!("CARGO_PKG_VERSION"),
+            "mt5_source": crate::settings::get_setting(conn, "mt5_source"),
             "mt5_folder": folder.as_ref().map(|p| p.to_string_lossy().to_string()),
             "mt5_folder_exists": folder.as_ref().map(|p| p.is_dir()).unwrap_or(false),
+            "mt5_bridge_folder": bridge_folder.to_string_lossy().to_string(),
+            "mt5_bridge_exists": bridge_folder.is_dir(),
+            "bridge": crate::bridge::status(),
             "accounts": accounts,
             "last_sync": ingest::last_result().map(|r| r.as_dict()),
             "demo": cfg.data_dir.file_name().and_then(|n| n.to_str()) == Some("demo-data"),
@@ -327,6 +411,77 @@ async fn patch_settings(
     Ok(Json(value))
 }
 
+async fn read_prefs(State(state): State<AppState>) -> ApiResult {
+    let cfg = state.cfg.clone();
+    let value = tokio::task::spawn_blocking(move || prefs::load(&cfg))
+        .await
+        .map_err(|err| ApiError::internal(err.to_string()))?;
+    Ok(Json(json!(value)))
+}
+
+async fn patch_prefs(State(state): State<AppState>, Json(changes): Json<Value>) -> ApiResult {
+    let cfg = state.cfg.clone();
+    let value = tokio::task::spawn_blocking(move || {
+        prefs::update(&cfg, |prefs| {
+            if let Some(period) = changes.get("period") {
+                prefs.period = if period.is_null() { None } else { Some(period.clone()) };
+            }
+            if let Some(account) = changes.get("account_id") {
+                prefs.account_id = account.as_i64();
+            }
+            if let Some(group) = changes.get("account_group") {
+                prefs.account_group = group.as_str().map(str::to_string);
+            }
+            if let Some(list) = changes.get("collapsed_groups").and_then(Value::as_array) {
+                prefs.collapsed_groups = list.iter().filter_map(Value::as_str).map(str::to_string).collect();
+            }
+            if let Some(tf) = changes.get("chart_tf") {
+                prefs.chart_tf = tf.as_str().map(str::to_string);
+            }
+            if let Some(lang) = changes.get("language") {
+                prefs.language = lang.as_str().map(str::to_string);
+            }
+            if let Some(risk) = changes.get("montecarlo_risk") {
+                prefs.montecarlo_risk = risk.as_f64().map(|r| r.clamp(0.05, 10.0));
+            }
+            if let Some(range) = changes.get("news_range") {
+                prefs.news_range = range.as_str().map(str::to_string);
+            }
+            if let Some(list) = changes.get("news_impacts") {
+                prefs.news_impacts = Some(
+                    list.as_array()
+                        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                        .unwrap_or_default(),
+                );
+            }
+            if let Some(currency) = changes.get("news_currency") {
+                prefs.news_currency = currency.as_str().map(str::to_string);
+            }
+            if let Some(list) = changes.get("news_currencies") {
+                prefs.news_currencies = Some(
+                    list.as_array()
+                        .map(|items| items.iter().filter_map(Value::as_str).map(str::to_string).collect())
+                        .unwrap_or_default(),
+                );
+            }
+            for (key, field) in [
+                ("chart_position", &mut prefs.chart_position),
+                ("chart_details", &mut prefs.chart_details),
+                ("chart_private", &mut prefs.chart_private),
+                ("chart_planned_tp", &mut prefs.chart_planned_tp),
+            ] {
+                if let Some(on) = changes.get(key).and_then(Value::as_bool) {
+                    *field = Some(on);
+                }
+            }
+        })
+    })
+    .await
+    .map_err(|err| ApiError::internal(err.to_string()))?
+    .map_err(|err| ApiError::internal(err.to_string()))?;
+    Ok(Json(json!(value)))
+}
+
 async fn timezones() -> Json<Value> {
     let mut names: Vec<&str> = chrono_tz::TZ_VARIANTS.iter().map(|tz| tz.name()).collect();
     // Python's zoneinfo.available_timezones() also lists the "Factory" placeholder.
@@ -361,7 +516,7 @@ fn home_dir() -> Option<PathBuf> {
 async fn mcp_config() -> Json<Value> {
     let exe = std::env::current_exe()
         .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|_| "tj".into());
+        .unwrap_or_else(|_| "TradingJournalX".into());
     let cmd = vec![exe, "mcp".to_string()];
     let config_path = claude_desktop_config_path();
     let display_path = match home_dir() {
@@ -369,8 +524,8 @@ async fn mcp_config() -> Json<Value> {
         None => config_path.to_string_lossy().to_string(),
     };
     Json(json!({
-        "claude_code": format!("claude mcp add --scope user trading-journal -- {}", shell_join(&cmd)),
-        "claude_desktop": {"mcpServers": {"trading-journal": {"command": cmd[0], "args": &cmd[1..]}}},
+        "claude_code": format!("claude mcp add --scope user trading-journal-x -- {}", shell_join(&cmd)),
+        "claude_desktop": {"mcpServers": {"trading-journal-x": {"command": cmd[0], "args": &cmd[1..]}}},
         "claude_desktop_config_path": display_path,
         "prompts": ["weekly_review", "monthly_review", "instrument_review", "trade_review", "log_trades"],
     }))
@@ -587,6 +742,54 @@ async fn upload_screenshot(
     })))
 }
 
+/// A chart snapshot goes to `<data>/snapshots` so the page can show the path.
+async fn save_snapshot(
+    State(state): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+    body: axum::body::Bytes,
+) -> ApiResult {
+    if body.is_empty() {
+        return Err(ApiError::bad_request("Empty image"));
+    }
+    let dir = state.cfg.data_dir.join("snapshots");
+    let name = snapshot_name(q.get("name").map(String::as_str).unwrap_or("chart.png"));
+    let path = tokio::task::spawn_blocking(move || -> std::io::Result<PathBuf> {
+        std::fs::create_dir_all(&dir)?;
+        let path = free_path(&dir, &name);
+        std::fs::write(&path, &body)?;
+        Ok(path)
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?
+    .map_err(|e| ApiError::internal(format!("could not save the image: {e}")))?;
+    Ok(Json(json!({"path": path.to_string_lossy()})))
+}
+
+/// Only the file name survives: the client sends a trade-derived name, not a path.
+fn snapshot_name(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("chart.png");
+    let name: String = base
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') { c } else { '_' })
+        .take(120)
+        .collect();
+    let name = name.trim_matches('.').trim();
+    if name.is_empty() { "chart.png".into() } else { name.to_string() }
+}
+
+/// `name.png`, then `name-2.png`, ... so a second snapshot never overwrites the first.
+fn free_path(dir: &Path, name: &str) -> PathBuf {
+    let first = dir.join(name);
+    if !first.exists() {
+        return first;
+    }
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, "png"));
+    (2..)
+        .map(|n| dir.join(format!("{stem}-{n}.{ext}")))
+        .find(|p| !p.exists())
+        .unwrap_or(first)
+}
+
 async fn delete_screenshot_route(
     State(state): State<AppState>,
     UrlPath(shot_id): UrlPath<i64>,
@@ -611,15 +814,13 @@ async fn day_detail(
     Query(q): Query<HashMap<String, String>>,
 ) -> ApiResult {
     let date = parse_date(&day)?;
-    let account_id = text_param(&q, "account_id")
-        .map(|s| s.parse::<i64>().map_err(|_| ApiError::unprocessable("account_id must be a number")))
-        .transpose()?;
+    let account_ids = account_scope(&q)?;
     let value = with_conn(&state, move |conn| {
         let filter = TradeFilter {
             date_from: Some(date),
             date_to: Some(date),
             status: None,
-            account_id,
+            account_ids,
             ..Default::default()
         };
         let (trades, _) = query_trades(conn, &filter, "time", None, 0).map_err(ApiError::internal)?;
@@ -673,6 +874,24 @@ async fn put_tags(
 }
 
 // Stats ---------------------------------------------------------------------
+
+async fn news_feed(State(state): State<AppState>) -> ApiResult {
+    let value = with_conn(&state, |conn| {
+        let _ = crate::news::refresh(conn, false);
+        Ok(crate::news::feed(conn))
+    })
+    .await?;
+    Ok(Json(value))
+}
+
+async fn refresh_news(State(state): State<AppState>) -> ApiResult {
+    let value = with_conn(&state, |conn| {
+        let _ = crate::news::refresh(conn, true);
+        Ok(crate::news::feed(conn))
+    })
+    .await?;
+    Ok(Json(value))
+}
 
 async fn dashboard_route(State(state): State<AppState>, Query(q): Query<HashMap<String, String>>) -> ApiResult {
     let value = with_conn(&state, move |conn| {
@@ -852,6 +1071,22 @@ async fn behavior(State(state): State<AppState>, Query(q): Query<HashMap<String,
     Ok(Json(value))
 }
 
+async fn montecarlo_route(State(state): State<AppState>, Query(q): Query<HashMap<String, String>>) -> ApiResult {
+    let value = with_conn(&state, move |conn| {
+        let filter = trade_filter(conn, &q)?;
+        let rows = load_rows(conn, Some(&filter)).map_err(ApiError::internal)?;
+        let risk = text_param(&q, "risk")
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(1.0);
+        let ruin = text_param(&q, "ruin")
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(20.0);
+        Ok(crate::montecarlo::simulate(&rows, risk, ruin))
+    })
+    .await?;
+    Ok(Json(value))
+}
+
 async fn calendar(State(state): State<AppState>, Query(q): Query<HashMap<String, String>>) -> ApiResult {
     let value = with_conn(&state, move |conn| {
         let (year, month) = match text_param(&q, "month") {
@@ -873,10 +1108,8 @@ async fn calendar(State(state): State<AppState>, Query(q): Query<HashMap<String,
                 (now.year(), now.month())
             }
         };
-        let account_id = text_param(&q, "account_id")
-            .map(|s| s.parse::<i64>().map_err(|_| ApiError::unprocessable("account_id must be a number")))
-            .transpose()?;
-        crate::calendar::month_calendar(conn, year, month, account_id).map_err(ApiError::internal)
+        let account_ids = account_scope(&q)?;
+        crate::calendar::month_calendar(conn, year, month, account_ids).map_err(ApiError::internal)
     })
     .await?;
     Ok(Json(value))
@@ -976,6 +1209,22 @@ fn file_response(path: &Path) -> Response {
     }
 }
 
+/// The SPA shell must never be cached: a new exe serves a new hashed bundle,
+/// and a cached shell would point at a file that no longer exists.
+fn index_file_response(path: &Path) -> Response {
+    match std::fs::read(path) {
+        Ok(bytes) => (
+            [
+                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => ApiError::not_found("Not Found").into_response(),
+    }
+}
+
 async fn spa(State(state): State<AppState>, uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
     if path == "api" || path.starts_with("api/") {
@@ -999,8 +1248,15 @@ async fn spa(State(state): State<AppState>, uri: Uri) -> Response {
         }
     }
     match crate::web::file("index.html") {
-        Some(bytes) => ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], bytes).into_response(),
-        None => file_response(&dist.join("index.html")),
+        Some(bytes) => (
+            [
+                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        None => index_file_response(&dist.join("index.html")),
     }
 }
 
@@ -1014,24 +1270,29 @@ fn api_routes() -> Router<AppState> {
         .route("/import/trades", post(import_trades_route))
         .route("/ea/install", post(install_ea))
         .route("/settings", get(read_settings).patch(patch_settings))
+        .route("/prefs", get(read_prefs).patch(patch_prefs))
         .route("/timezones", get(timezones))
         .route("/mcp-config", get(mcp_config))
         .route("/trades", get(list_trades).post(create_trade))
         .route("/trades/{trade_id}", get(get_trade_detail).patch(update_trade).delete(delete_trade))
         .route("/trades/{trade_id}/journal", patch(patch_journal))
         .route("/trades/{trade_id}/screenshots", post(upload_screenshot))
+        .route("/snapshot", post(save_snapshot))
         .route("/screenshots/{shot_id}", delete(delete_screenshot_route))
         .route("/day/{day}", get(day_detail))
         .route("/day-notes/{day}", put(put_day_note))
         .route("/tags", get(get_tags))
         .route("/tags/{category}", put(put_tags))
         .route("/dashboard", get(dashboard_route))
+        .route("/news", get(news_feed))
+        .route("/news/refresh", post(refresh_news))
         .route("/stats/summary", get(stats_summary))
         .route("/stats/breakdown", get(stats_breakdown))
         .route("/export/trades.csv", get(export_trades))
         .route("/export/report.csv", get(export_report))
         .route("/insights", get(insights))
         .route("/behavior", get(behavior))
+        .route("/montecarlo", get(montecarlo_route))
         .route("/calendar", get(calendar))
         .route("/instruments", get(instruments))
         .route("/instruments/{symbol}", get(instrument))
@@ -1062,6 +1323,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_snapshot_name_cannot_leave_the_folder() {
+        assert_eq!(snapshot_name(r"C:\tmp\EURUSD-2026-11-27.png"), "EURUSD-2026-11-27.png");
+        assert_eq!(snapshot_name("../../etc/passwd"), "passwd");
+        assert_eq!(snapshot_name(".."), "chart.png");
+        assert_eq!(snapshot_name("a b.png"), "a_b.png");
+    }
+
+    #[test]
+    fn a_second_snapshot_gets_a_new_name() {
+        let dir = std::env::temp_dir().join(format!("tj-snapshot-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = free_path(&dir, "chart.png");
+        assert_eq!(first, dir.join("chart.png"));
+        std::fs::write(&first, b"x").unwrap();
+        assert_eq!(free_path(&dir, "chart.png"), dir.join("chart-2.png"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn csv_quotes_only_when_needed() {
         assert_eq!(csv_cell("plain"), "plain");
         assert_eq!(csv_cell("a,b"), "\"a,b\"");
@@ -1071,6 +1351,20 @@ mod tests {
             csv_line(&["a".into(), "b,c".into()]),
             "a,\"b,c\"\r\n"
         );
+    }
+
+    #[test]
+    fn timeframe_names_sort_by_length() {
+        assert_eq!(period_seconds("M1"), 60);
+        assert_eq!(period_seconds("M15"), 900);
+        assert_eq!(period_seconds("H1"), 3600);
+        assert_eq!(period_seconds("H4"), 14_400);
+        assert_eq!(period_seconds("D1"), 86_400);
+        assert_eq!(period_seconds("W1"), 604_800);
+        assert_eq!(period_seconds("?"), 0);
+        assert_eq!(period_seconds(""), 0);
+        assert!(period_seconds("M5") < period_seconds("M15"));
+        assert!(period_seconds("M15") < period_seconds("H1"));
     }
 
     #[test]

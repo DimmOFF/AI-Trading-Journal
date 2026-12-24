@@ -1,5 +1,10 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { format, parseISO } from 'date-fns'
-import { createContext, useContext, useMemo, useState, type ReactNode } from 'react'
+import { enUS, ru } from 'date-fns/locale'
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { api } from './api'
+import { getLang, translate } from './locale'
+import type { PeriodRange } from './types'
 
 export const PERIODS = [
   { value: 'week', label: '7D', long: 'Last 7 days' },
@@ -12,31 +17,41 @@ export const PERIODS = [
 export type Preset = (typeof PERIODS)[number]['value']
 
 /** A rolling preset, or a custom inclusive date range (YYYY-MM-DD). */
-export type Range = { kind: 'preset'; value: Preset } | { kind: 'custom'; from: string; to: string }
+export type Range = PeriodRange
 
 const KEY = 'tj.range'
 const DEFAULT: Range = { kind: 'preset', value: 'month' }
 
+function parseRange(value: unknown): Range | null {
+  if (!value || typeof value !== 'object') return null
+  const r = value as Range
+  if (r.kind === 'preset' && PERIODS.some((p) => p.value === r.value)) return r
+  if (r.kind === 'custom' && /^\d{4}-\d{2}-\d{2}$/.test(r.from) && /^\d{4}-\d{2}-\d{2}$/.test(r.to)) return r
+  return null
+}
+
 function load(): Range {
   try {
     const raw = localStorage.getItem(KEY)
-    if (!raw) return DEFAULT
-    const r = JSON.parse(raw) as Range
-    if (r.kind === 'preset' && PERIODS.some((p) => p.value === r.value)) return r
-    if (r.kind === 'custom' && /^\d{4}-\d{2}-\d{2}$/.test(r.from) && /^\d{4}-\d{2}-\d{2}$/.test(r.to)) return r
+    return raw ? (parseRange(JSON.parse(raw)) ?? DEFAULT) : DEFAULT
   } catch {
-    /* storage unavailable or malformed */
+    return DEFAULT
   }
-  return DEFAULT
 }
 
 export function rangeLabel(r: Range): string {
-  if (r.kind === 'preset') return PERIODS.find((p) => p.value === r.value)!.long
+  const locale = getLang() === 'ru' ? ru : enUS
+  if (r.kind === 'preset') return translate(getLang(), PERIODS.find((p) => p.value === r.value)!.long)
   const from = parseISO(r.from)
   const to = parseISO(r.to)
-  if (r.from === r.to) return format(from, 'd MMM yyyy')
+  if (r.from === r.to) return format(from, 'd MMM yyyy', { locale })
   const sameYear = from.getFullYear() === to.getFullYear()
-  return `${format(from, sameYear ? 'd MMM' : 'd MMM yyyy')} – ${format(to, 'd MMM yyyy')}`
+  return `${format(from, sameYear ? 'd MMM' : 'd MMM yyyy', { locale })} – ${format(to, 'd MMM yyyy', { locale })}`
+}
+
+/** API query parameters for a range: `{period}` or `{from, to}`. */
+export function rangeParams(r: Range): Record<string, string> {
+  return r.kind === 'preset' ? { period: r.value } : { from: r.from, to: r.to }
 }
 
 interface PeriodCtx {
@@ -50,23 +65,50 @@ interface PeriodCtx {
 const Ctx = createContext<PeriodCtx | null>(null)
 
 export function PeriodProvider({ children }: { children: ReactNode }) {
+  const qc = useQueryClient()
+  const prefs = useQuery({ queryKey: ['prefs'], queryFn: api.prefs })
   const [range, setState] = useState<Range>(load)
+  const touched = useRef(false)
+
+  useEffect(() => {
+    if (touched.current || !prefs.data) return
+    touched.current = true
+    const stored = parseRange(prefs.data.period)
+    if (stored) {
+      setState(stored)
+      return
+    }
+    // First run after the config file appeared: keep the old localStorage
+    // choice and write it to config.json from now on.
+    const current = load()
+    setState(current)
+    api
+      .patchPrefs({ period: current })
+      .then((next) => qc.setQueryData(['prefs'], next))
+      .catch(() => {})
+  }, [prefs.data, qc])
+
   const value = useMemo<PeriodCtx>(() => {
-    const params: Record<string, string> = range.kind === 'preset' ? { period: range.value } : { from: range.from, to: range.to }
+    const params = rangeParams(range)
     return {
       range,
       params,
       label: rangeLabel(range),
       setRange: (r) => {
+        touched.current = true
         setState(r)
         try {
           localStorage.setItem(KEY, JSON.stringify(r))
         } catch {
           /* storage unavailable */
         }
+        api
+          .patchPrefs({ period: r })
+          .then((next) => qc.setQueryData(['prefs'], next))
+          .catch(() => {})
       },
     }
-  }, [range])
+  }, [range, qc])
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }
 

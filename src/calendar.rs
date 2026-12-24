@@ -24,7 +24,7 @@ pub fn month_calendar(
     conn: &Connection,
     year: i32,
     month: u32,
-    account_id: Option<i64>,
+    account_ids: Option<Vec<i64>>,
 ) -> Result<Value, String> {
     let tz = get_tz(conn);
     let (first, last) = month_bounds(year, month);
@@ -36,7 +36,7 @@ pub fn month_calendar(
         Some(&TradeFilter {
             date_from: Some(grid_start),
             date_to: Some(grid_end),
-            account_id,
+            account_ids,
             ..Default::default()
         }),
     )?;

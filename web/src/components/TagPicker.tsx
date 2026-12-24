@@ -1,9 +1,11 @@
 import clsx from 'clsx'
 import { Plus } from 'lucide-react'
 import { useState } from 'react'
+import { useT } from '../lib/i18n'
 
 /** Toggle chips from a vocabulary, plus free-text additions. */
 export function TagPicker({ options, value, onChange, tone = 'neutral' }: { options: string[]; value: string[]; onChange: (v: string[]) => void; tone?: 'neutral' | 'neg' }) {
+  const { t: tr } = useT()
   const [draft, setDraft] = useState('')
   const all = [...options, ...value.filter((v) => !options.includes(v))]
   const toggle = (t: string) => onChange(value.includes(t) ? value.filter((x) => x !== t) : [...value, t])
@@ -45,11 +47,11 @@ export function TagPicker({ options, value, onChange, tone = 'neutral' }: { opti
               add()
             }
           }}
-          placeholder="Add…"
-          aria-label="Add a tag"
+          placeholder={tr('Add…')}
+          aria-label={tr('Add a tag')}
           className="w-20 bg-transparent px-2 py-1 text-xs text-ink placeholder:text-muted focus:outline-none"
         />
-        <button type="button" aria-label="Add tag" onClick={add} className="px-1.5 text-muted hover:text-ink">
+        <button type="button" aria-label={tr('Add tag')} onClick={add} className="px-1.5 text-muted hover:text-ink">
           <Plus size={12} />
         </button>
       </span>

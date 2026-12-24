@@ -5,12 +5,14 @@ import { createBrowserRouter, RouterProvider } from 'react-router-dom'
 import { Layout, RouteError } from './components/Layout'
 import './index.css'
 import { AccountProvider } from './lib/account'
+import { I18nProvider } from './lib/i18n'
 import { PeriodProvider } from './lib/period'
 import { CalendarPage } from './pages/Calendar'
 import { CoachPage } from './pages/Coach'
 import { DashboardPage } from './pages/Dashboard'
 import { InstrumentDetailPage } from './pages/InstrumentDetail'
 import { InstrumentsPage } from './pages/Instruments'
+import { NewsPage } from './pages/News'
 import { PlaybookPage } from './pages/Playbook'
 import { SettingsPage } from './pages/Settings'
 import { TradeDetailPage } from './pages/TradeDetail'
@@ -31,6 +33,7 @@ const router = createBrowserRouter([
     children: [
       { path: '/', element: <DashboardPage /> },
       { path: '/calendar', element: <CalendarPage /> },
+      { path: '/news', element: <NewsPage /> },
       { path: '/trades', element: <TradesPage /> },
       { path: '/trades/:id', element: <TradeDetailPage /> },
       { path: '/instruments', element: <InstrumentsPage /> },
@@ -46,11 +49,13 @@ const router = createBrowserRouter([
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <PeriodProvider>
-        <AccountProvider>
-          <RouterProvider router={router} />
-        </AccountProvider>
-      </PeriodProvider>
+      <I18nProvider>
+        <PeriodProvider>
+          <AccountProvider>
+            <RouterProvider router={router} />
+          </AccountProvider>
+        </PeriodProvider>
+      </I18nProvider>
     </QueryClientProvider>
   </StrictMode>,
 )

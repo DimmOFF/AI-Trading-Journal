@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.dimmoff.TradingJournalX</id>
+  <name>Trading Journal X</name>
+  <summary>Local MT5 trading journal with analytics and AI coach</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.dimmoff">
+    <name>DimmOFF</name>
+  </developer>
+  <url type="homepage">https://github.com/DimmOFF/AI-Trading-Journal</url>
+  <url type="bugtracker">https://github.com/DimmOFF/AI-Trading-Journal/issues</url>
+  <launchable type="desktop-id">io.github.dimmoff.TradingJournalX.desktop</launchable>
+  <description>
+    <p>
+      Trading Journal X fills itself from MetaTrader 5 through the
+      TradeJournalSync Expert Advisor or the built-in bridge, then keeps the
+      journal in a local SQLite file.
+    </p>
+    <p>
+      It includes analytics, behaviour flags, prop-firm challenge tracking,
+      trade charts, an economic calendar, reports and an MCP server for Claude.
+    </p>
+  </description>
+  <releases>
+    <release version="1.69.0" date="2026-12-23"/>
+  </releases>
+  <content_rating type="oars-1.1"/>
+</component>

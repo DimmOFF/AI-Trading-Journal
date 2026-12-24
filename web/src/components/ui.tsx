@@ -2,8 +2,10 @@ import clsx from 'clsx'
 import { AlertTriangle, ArrowDownRight, ArrowUpRight, Check, Copy, Info, Loader2, Minus, ThumbsUp, X, type LucideIcon } from 'lucide-react'
 import { useEffect, useState, type ButtonHTMLAttributes, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { useT } from '../lib/i18n'
 import type { Insight, Severity, Verdict } from '../lib/types'
 import { money, pnlClass } from '../lib/format'
+import { insightText } from '../lib/insights'
 
 export { DateRangePicker as PeriodPicker } from './DateRangePicker'
 
@@ -53,12 +55,13 @@ export function Delta({
   format: (d: number) => string
   better?: 'up' | 'down'
 }) {
+  const { t } = useT()
   if (value === null || value === undefined || previous === null || previous === undefined) return null
   const d = value - previous
   if (Math.abs(d) < 1e-9) {
     return (
       <span className="inline-flex items-center gap-0.5 text-xs text-muted">
-        <Minus size={12} aria-hidden /> no change
+        <Minus size={12} aria-hidden /> {t('no change')}
       </span>
     )
   }
@@ -177,12 +180,13 @@ export function Badge({
 }
 
 export function SideBadge({ direction }: { direction: string }) {
+  const { t } = useT()
   const long = direction === 'long'
   const Icon = long ? ArrowUpRight : ArrowDownRight
   return (
     <Badge tone={long ? 'accent' : 'neutral'}>
       <Icon size={12} aria-hidden />
-      {long ? 'Long' : 'Short'}
+      {t(long ? 'Long' : 'Short')}
     </Badge>
   )
 }
@@ -195,16 +199,18 @@ const VERDICTS: Record<Verdict, { label: string; tone: 'pos' | 'neg' | 'neutral'
 }
 
 export function VerdictBadge({ verdict }: { verdict: Verdict }) {
+  const { t } = useT()
   const v = VERDICTS[verdict]
-  return <Badge tone={v.tone}>{v.label}</Badge>
+  return <Badge tone={v.tone}>{t(v.label)}</Badge>
 }
 
 export function SeverityBadge({ severity }: { severity: Severity }) {
+  const { t } = useT()
   const tone = severity === 'high' ? 'neg' : severity === 'medium' ? 'warn' : 'neutral'
   return (
     <Badge tone={tone}>
       <AlertTriangle size={11} aria-hidden />
-      {severity}
+      {t(severity)}
     </Badge>
   )
 }
@@ -218,15 +224,16 @@ export function InsightRow({ insight }: { insight: Insight }) {
       <span className={clsx('mt-0.5 grid size-6 shrink-0 place-items-center rounded-lg', tone)}>
         <Icon size={13} aria-label={insight.kind} />
       </span>
-      <span className="text-ink-2">{insight.text}</span>
+      <span className="text-ink-2">{insightText(insight)}</span>
     </li>
   )
 }
 
-export function Spinner({ label = 'Loading…' }: { label?: string }) {
+export function Spinner({ label }: { label?: string }) {
+  const { t } = useT()
   return (
     <div className="flex items-center gap-2 p-6 text-sm text-muted">
-      <Loader2 size={16} className="animate-spin" /> {label}
+      <Loader2 size={16} className="animate-spin" /> {label ?? t('Loading…')}
     </div>
   )
 }
@@ -264,6 +271,7 @@ export function PageHeader({ title, sub, children }: { title: ReactNode; sub?: R
 }
 
 export function CopyBlock({ text }: { text: string }) {
+  const { t } = useT()
   const [copied, setCopied] = useState(false)
   useEffect(() => {
     if (!copied) return
@@ -274,7 +282,7 @@ export function CopyBlock({ text }: { text: string }) {
     <div className="relative">
       <pre className="overflow-x-auto rounded-xl border border-border bg-page p-3 pr-10 text-xs leading-relaxed text-ink-2">{text}</pre>
       <button
-        aria-label="Copy"
+        aria-label={t('Copy')}
         onClick={() => navigator.clipboard.writeText(text).then(() => setCopied(true))}
         className="absolute top-2 right-2 rounded-md p-1.5 text-muted hover:bg-surface-2 hover:text-ink"
       >
@@ -294,6 +302,7 @@ function useEscape(open: boolean, onClose: () => void) {
 }
 
 export function Drawer({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: ReactNode; children: ReactNode }) {
+  const { t } = useT()
   useEscape(open, onClose)
   if (!open) return null
   return (
@@ -302,7 +311,7 @@ export function Drawer({ open, onClose, title, children }: { open: boolean; onCl
       <aside role="dialog" aria-modal className="animate-slide-in relative flex h-full w-full max-w-xl flex-col border-l border-border bg-surface shadow-2xl">
         <header className="flex items-center justify-between border-b border-border px-5 py-4">
           <div className="font-semibold">{title}</div>
-          <button aria-label="Close" onClick={onClose} className="rounded-lg p-1.5 text-muted hover:bg-surface-2 hover:text-ink">
+          <button aria-label={t('Close')} onClick={onClose} className="rounded-lg p-1.5 text-muted hover:bg-surface-2 hover:text-ink">
             <X size={16} />
           </button>
         </header>
@@ -313,6 +322,7 @@ export function Drawer({ open, onClose, title, children }: { open: boolean; onCl
 }
 
 export function Modal({ open, onClose, title, children }: { open: boolean; onClose: () => void; title: ReactNode; children: ReactNode }) {
+  const { t } = useT()
   useEscape(open, onClose)
   if (!open) return null
   // Portal: a blurred ancestor (the sidebar) would otherwise become the containing block and squeeze the modal.
@@ -322,7 +332,7 @@ export function Modal({ open, onClose, title, children }: { open: boolean; onClo
       <div role="dialog" aria-modal className="animate-fade-in relative w-full max-w-2xl rounded-2xl border border-border bg-surface shadow-2xl">
         <header className="flex items-center justify-between border-b border-border px-5 py-4">
           <div className="font-semibold">{title}</div>
-          <button aria-label="Close" onClick={onClose} className="rounded-lg p-1.5 text-muted hover:bg-surface-2 hover:text-ink">
+          <button aria-label={t('Close')} onClick={onClose} className="rounded-lg p-1.5 text-muted hover:bg-surface-2 hover:text-ink">
             <X size={16} />
           </button>
         </header>

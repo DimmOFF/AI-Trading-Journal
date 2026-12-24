@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  ci:
+    # Windows matches the shipped target; the Linux GUI dependencies of tao
+    # would otherwise need extra system packages.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - uses: Swatinem/rust-cache@v2
+
+      # The Rust build embeds web/dist, so the frontend goes first.
+      - run: npm ci
+        working-directory: web
+
+      - run: npm test
+        working-directory: web
+
+      - run: npm run build
+        working-directory: web
+
+      - run: cargo test
+
+      # Warnings are allowed for now: the codebase still has a few dozen.
+      - run: cargo clippy --all-targets

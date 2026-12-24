@@ -173,6 +173,9 @@ pub struct Account {
     pub phase_started_at: Option<DateTime<Utc>>,
     pub profit_split_pct: Option<f64>,
     pub challenge_cost: Option<f64>,
+    pub max_positions: Option<i64>,
+    pub news_minutes: Option<i64>,
+    pub weekend_rule: Option<bool>,
 }
 
 impl Account {
@@ -208,6 +211,9 @@ impl Account {
             phase_started_at: dt(row, "phase_started_at")?,
             profit_split_pct: row.get("profit_split_pct")?,
             challenge_cost: row.get("challenge_cost")?,
+            max_positions: row.get("max_positions")?,
+            news_minutes: row.get("news_minutes")?,
+            weekend_rule: row.get("weekend_rule")?,
         })
     }
 }

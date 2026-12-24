@@ -336,6 +336,24 @@ pub fn heatmap(rows: &[TradeRow], tz: Tz) -> Vec<Value> {
     out
 }
 
+/// How trades opened in the first and the last ten minutes of an hour perform,
+/// in the display timezone. Those edges are where scheduled macro flows hit.
+pub fn macro_window(rows: &[TradeRow], tz: Tz) -> Value {
+    let pick = |first: bool| -> Vec<TradeRow> {
+        rows.iter()
+            .filter(|row| {
+                let minute = row.open_time.with_timezone(&tz).minute();
+                if first { minute < 10 } else { minute >= 50 }
+            })
+            .cloned()
+            .collect()
+    };
+    json!({
+        "first": summarize(&pick(true)),
+        "last": summarize(&pick(false)),
+    })
+}
+
 const R_BUCKETS: [(&str, f64, f64); 8] = [
     ("< −3R", f64::NEG_INFINITY, -3.0),
     ("−3…−2R", -3.0, -2.0),
@@ -633,6 +651,25 @@ mod tests {
         let s = summarize(&rows);
         assert_eq!(s["profit_factor"], Value::Null);
         assert_eq!(s["payoff_ratio"], Value::Null);
+    }
+
+    #[test]
+    fn macro_window_splits_the_hour_around_the_edges() {
+        use chrono_tz::Europe::Berlin;
+        let mut last_a = row(1, 10.0);
+        last_a.open_time = Utc.with_ymd_and_hms(2026, 1, 5, 8, 55, 0).unwrap(); // 09:55 Berlin
+        let mut first = row(2, -4.0);
+        first.open_time = Utc.with_ymd_and_hms(2026, 1, 5, 9, 5, 0).unwrap(); // 10:05
+        let mut middle = row(3, 2.0);
+        middle.open_time = Utc.with_ymd_and_hms(2026, 1, 5, 9, 20, 0).unwrap(); // 10:20
+        let mut last_b = row(4, 6.0);
+        last_b.open_time = Utc.with_ymd_and_hms(2026, 1, 5, 9, 50, 0).unwrap(); // 10:50
+
+        let m = macro_window(&[last_a, first, middle, last_b], Berlin);
+        assert_eq!(m["first"]["trades"], 1);
+        assert_eq!(m["first"]["net_pnl"], -4.0);
+        assert_eq!(m["last"]["trades"], 2);
+        assert_eq!(m["last"]["net_pnl"], 16.0);
     }
 
     #[test]

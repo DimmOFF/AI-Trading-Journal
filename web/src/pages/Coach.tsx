@@ -6,26 +6,36 @@ import { Badge, Button, Card, CopyBlock, ErrorBox, InsightRow, PageHeader, Spinn
 import { api } from '../lib/api'
 import { useAccount } from '../lib/account'
 import { dt, titleCase } from '../lib/format'
+import { useT } from '../lib/i18n'
 import { usePeriod } from '../lib/period'
 import type { Report } from '../lib/types'
 
 function HowTo() {
+  const { t: tr } = useT()
   return (
-    <Card title="Get a review from Claude">
+    <Card title={tr('Get a review from Claude')}>
       <div className="space-y-3 text-sm text-ink-2">
-        <p>The coach runs in Claude (your subscription, no API key). Claude reads your journal through the trading-journal MCP server, analyses it, and saves the report here.</p>
+        <p>
+          {tr(
+            'The coach runs in Claude (your subscription, no API key). Claude reads your journal through the trading-journal-x MCP server, analyses it, and saves the report here.',
+          )}
+        </p>
         <div>
-          <div className="mb-1 text-xs text-muted">Claude Code — type the prompt as a slash command:</div>
-          <CopyBlock text="/mcp__trading-journal__weekly_review" />
+          <div className="mb-1 text-xs text-muted">{tr('Claude Code — type the prompt as a slash command:')}</div>
+          <CopyBlock text="/mcp__trading-journal-x__weekly_review" />
         </div>
         <div>
-          <div className="mb-1 text-xs text-muted">Claude Desktop — use + › trading-journal › weekly_review, or simply ask:</div>
+          <div className="mb-1 text-xs text-muted">
+            {tr('Claude Desktop — use + › trading-journal-x › weekly_review, or simply ask:')}
+          </div>
           <CopyBlock text="Do my weekly trading review and save it to my journal." />
         </div>
         <p className="text-xs text-muted">
-          Also available: <code>monthly_review</code>, <code>instrument_review</code> (pick a symbol), <code>trade_review</code> and <code>log_trades</code>. Set it up under{' '}
+          {tr('Also available: {prompts}. Set it up under', {
+            prompts: 'monthly_review, instrument_review (pick a symbol), trade_review and log_trades',
+          })}{' '}
           <Link to="/settings" className="text-accent hover:underline">
-            Settings
+            {tr('Settings')}
           </Link>
           .
         </p>
@@ -48,6 +58,7 @@ function Section({ title, items, tone }: { title: string; items: string[]; tone:
 }
 
 function ReportView({ report }: { report: Report }) {
+  const { t: tr } = useT()
   const qc = useQueryClient()
   const navigate = useNavigate()
   const c = report.content
@@ -64,25 +75,26 @@ function ReportView({ report }: { report: Report }) {
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <div className="flex items-center gap-2">
-              <Badge tone="accent">{titleCase(report.kind)}</Badge>
+              <Badge tone="accent">{tr(titleCase(report.kind))}</Badge>
               {report.symbol && <Badge>{report.symbol}</Badge>}
             </div>
             <h2 className="mt-2 text-lg font-semibold">{report.title}</h2>
             <div className="text-xs text-muted">
-              {report.period_start && `${dt(report.period_start, 'd MMM')} – ${dt(report.period_end, 'd MMM yyyy')} · `}saved {dt(report.created_at)}
+              {report.period_start && `${dt(report.period_start, 'd MMM')} – ${dt(report.period_end, 'd MMM yyyy')} · `}
+              {tr('saved {when}', { when: dt(report.created_at) })}
             </div>
           </div>
           <div className="flex items-center gap-3">
             {c.discipline_score !== null && (
               <div className="text-right">
-                <div className="text-xs text-muted">Discipline</div>
+                <div className="text-xs text-muted">{tr('Discipline')}</div>
                 <div className="text-2xl font-semibold">
                   {c.discipline_score}
                   <span className="text-sm text-muted">/10</span>
                 </div>
               </div>
             )}
-            <Button size="sm" variant="ghost" aria-label="Delete report" onClick={() => confirm('Delete this report?') && del.mutate()}>
+            <Button size="sm" variant="ghost" aria-label={tr('Delete report')} onClick={() => confirm(tr('Delete this report?')) && del.mutate()}>
               <Trash2 size={14} />
             </Button>
           </div>
@@ -90,14 +102,14 @@ function ReportView({ report }: { report: Report }) {
         <p className="mt-4 text-sm leading-relaxed whitespace-pre-line text-ink-2">{c.summary}</p>
         {c.progress_vs_previous && (
           <p className="mt-3 rounded-lg bg-surface-2 p-3 text-sm text-ink-2">
-            <span className="font-medium text-ink">Since last review: </span>
+            <span className="font-medium text-ink">{tr('Since last review:')} </span>
             {c.progress_vs_previous}
           </p>
         )}
       </div>
 
       {c.action_plan.length > 0 && (
-        <Card title="Action plan">
+        <Card title={tr('Action plan')}>
           <ul className="space-y-2">
             {c.action_plan.map((a, n) => (
               <li key={n} className="flex gap-2.5 text-sm">
@@ -110,9 +122,9 @@ function ReportView({ report }: { report: Report }) {
       )}
 
       <div className="grid gap-4 md:grid-cols-3">
-        <Section title="Strengths" items={c.strengths} tone="text-pos" />
-        <Section title="Weaknesses" items={c.weaknesses} tone="text-neg" />
-        <Section title="Psychology" items={c.psychology} tone="text-warn" />
+        <Section title={tr('Strengths')} items={c.strengths} tone="text-pos" />
+        <Section title={tr('Weaknesses')} items={c.weaknesses} tone="text-neg" />
+        <Section title={tr('Psychology')} items={c.psychology} tone="text-warn" />
       </div>
 
       {c.instruments.length > 0 && (
@@ -130,10 +142,10 @@ function ReportView({ report }: { report: Report }) {
               <p className="text-sm font-medium">{s.headline}</p>
               <div className="mt-3 space-y-3 text-sm">
                 {[
-                  ['Doing well', s.doing_well, 'text-pos'],
-                  ['Going wrong', s.going_wrong, 'text-neg'],
-                  ['Improve', s.improvements, 'text-accent'],
-                  ['Rules', s.rules, 'text-warn'],
+                  [tr('Doing well'), s.doing_well, 'text-pos'],
+                  [tr('Going wrong'), s.going_wrong, 'text-neg'],
+                  [tr('Improve'), s.improvements, 'text-accent'],
+                  [tr('Rules'), s.rules, 'text-warn'],
                 ].map(([label, items, tone]) =>
                   (items as string[]).length ? (
                     <div key={label as string}>
@@ -156,6 +168,7 @@ function ReportView({ report }: { report: Report }) {
 }
 
 export function CoachPage() {
+  const { t: tr } = useT()
   const params = useParams()
   const { params: range } = usePeriod()
   const { params: accountParams } = useAccount()
@@ -171,13 +184,13 @@ export function CoachPage() {
 
   return (
     <>
-      <PageHeader title="AI Coach" sub="Reviews written by Claude from your journal" />
+      <PageHeader title={tr('AI Coach')} sub={tr('Reviews written by Claude from your journal')} />
       {isLoading && <Spinner />}
       {error && <ErrorBox error={error} />}
       <div className="grid gap-4 lg:grid-cols-[280px_minmax(0,1fr)]">
         <div className="space-y-4">
-          <Card title="Reviews">
-            {list && list.length === 0 && <p className="text-sm text-muted">None yet.</p>}
+          <Card title={tr('Reviews')}>
+            {list && list.length === 0 && <p className="text-sm text-muted">{tr('None yet.')}</p>}
             <ul className="-mx-2 space-y-0.5">
               {list?.map((r) => (
                 <li key={r.id}>
@@ -187,7 +200,7 @@ export function CoachPage() {
                   >
                     <div className="truncate text-sm font-medium">{r.title}</div>
                     <div className="text-xs text-muted">
-                      {titleCase(r.kind)}
+                      {tr(titleCase(r.kind))}
                       {r.symbol && ` · ${r.symbol}`} · {dt(r.created_at, 'd MMM yyyy')}
                     </div>
                   </Link>
@@ -196,7 +209,7 @@ export function CoachPage() {
             </ul>
           </Card>
           {insights && insights.length > 0 && (
-            <Card title="Instant insights (no AI)">
+            <Card title={tr('Instant insights (no AI)')}>
               <ul className="divide-y divide-border">
                 {insights.slice(0, 6).map((i, n) => (
                   <InsightRow key={n} insight={i} />

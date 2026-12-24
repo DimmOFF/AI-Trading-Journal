@@ -1,11 +1,15 @@
 import { format, formatDistanceToNowStrict, parseISO } from 'date-fns'
+import { enUS, ru } from 'date-fns/locale'
+import { durationUnits, getLang, localeCode, translate } from './locale'
 
 const MINUS = '−'
+
+const dateLocale = () => (getLang() === 'ru' ? ru : enUS)
 
 export function money(v: number | null | undefined, opts: { sign?: boolean; decimals?: number } = {}): string {
   if (v === null || v === undefined) return '—'
   const { sign = true, decimals = Math.abs(v) >= 1000 ? 0 : 2 } = opts
-  const body = Math.abs(v).toLocaleString(undefined, { minimumFractionDigits: decimals, maximumFractionDigits: decimals })
+  const body = Math.abs(v).toLocaleString(localeCode(getLang()), { minimumFractionDigits: decimals, maximumFractionDigits: decimals })
   if (v < 0) return `${MINUS}${body}`
   return sign && v > 0 ? `+${body}` : body
 }
@@ -20,7 +24,9 @@ export function compactMoney(v: number): string {
 export function currency(v: number | null | undefined, ccy = 'USD'): string {
   if (v === null || v === undefined) return '—'
   try {
-    return new Intl.NumberFormat(undefined, { style: 'currency', currency: ccy, currencyDisplay: 'narrowSymbol', minimumFractionDigits: 2 }).format(v).replace('-', MINUS)
+    return new Intl.NumberFormat(localeCode(getLang()), { style: 'currency', currency: ccy, currencyDisplay: 'narrowSymbol', minimumFractionDigits: 2 })
+      .format(v)
+      .replace('-', MINUS)
   } catch {
     return `${money(v, { sign: false, decimals: 2 })} ${ccy}`
   }
@@ -49,18 +55,33 @@ export function price(v: number | null | undefined): string {
 
 export function duration(seconds: number | null | undefined): string {
   if (seconds === null || seconds === undefined) return '—'
+  const u = durationUnits(getLang())
   const m = Math.round(seconds / 60)
-  if (m < 60) return `${m}m`
+  if (m < 60) return `${m}${u.m}`
   const h = Math.floor(m / 60)
-  if (h < 24) return `${h}h ${m % 60}m`
-  return `${Math.floor(h / 24)}d ${h % 24}h`
+  if (h < 24) return `${h}${u.h} ${m % 60}${u.m}`
+  return `${Math.floor(h / 24)}${u.d} ${h % 24}${u.h}`
 }
 
 export const minutes = (v: number | null | undefined) => (v === null || v === undefined ? '—' : duration(v * 60))
 
-export const dt = (iso: string | null | undefined, f = 'd MMM yyyy HH:mm') => (iso ? format(parseISO(iso), f) : '—')
+export const dt = (iso: string | null | undefined, f = 'd MMM yyyy HH:mm') => (iso ? format(parseISO(iso), f, { locale: dateLocale() }) : '—')
 
-export const ago = (iso: string | null | undefined) => (iso ? `${formatDistanceToNowStrict(parseISO(iso))} ago` : 'never')
+export const ago = (iso: string | null | undefined) =>
+  iso ? formatDistanceToNowStrict(parseISO(iso), { locale: dateLocale(), addSuffix: true }) : translate(getLang(), 'never')
+
+/** `in 12 min`, `in 3h 05m`, `in 2d 4h` — rounded up so a release never reads `in 0 min`. */
+export function until(ms: number, tr: (key: string, vars?: Record<string, string | number>) => string): string {
+  const mins = Math.ceil(ms / 60_000)
+  if (mins <= 0) return tr('now')
+  if (mins < 60) return tr('in {n} min', { n: mins })
+  const hours = Math.floor(mins / 60)
+  if (hours < 24)
+    return mins % 60
+      ? tr('in {h}h {m}m', { h: hours, m: String(mins % 60).padStart(2, '0') })
+      : tr('in {h}h', { h: hours })
+  return tr('in {d}d {h}h', { d: Math.floor(hours / 24), h: hours % 24 })
+}
 
 export const pnlClass = (v: number | null | undefined) =>
   v === null || v === undefined || v === 0 ? 'text-ink-2' : v > 0 ? 'text-pos' : 'text-neg'
@@ -76,4 +97,5 @@ const CLOSE_REASONS: Record<string, string> = {
   reversal: 'Reversal',
 }
 
-export const closeReason = (r: string | null | undefined) => (r ? (CLOSE_REASONS[r] ?? titleCase(r)) : '—')
+export const closeReason = (r: string | null | undefined) =>
+  r ? translate(getLang(), CLOSE_REASONS[r] ?? titleCase(r)) : '—'

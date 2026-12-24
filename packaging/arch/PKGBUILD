@@ -1,0 +1,28 @@
+# Maintainer: DimmOFF
+pkgname=trading-journal-x
+pkgver=1.69.0
+pkgrel=1
+pkgdesc="Local MT5 trading journal with analytics, AI coach and MCP server"
+arch=('x86_64' 'aarch64')
+url="https://github.com/DimmOFF/AI-Trading-Journal"
+license=('MIT')
+depends=('gtk3' 'webkit2gtk-4.1' 'libayatana-appindicator' 'hicolor-icon-theme')
+makedepends=('cargo' 'nodejs' 'npm' 'pkgconf')
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "$srcdir"
+  (cd web && npm ci && npm run build)
+  cargo build --release --locked
+}
+
+package() {
+  cd "$srcdir"
+  install -Dm755 target/release/TradingJournalX "$pkgdir/usr/bin/TradingJournalX"
+  install -Dm644 assets/icon-256.png \
+    "$pkgdir/usr/share/icons/hicolor/256x256/apps/trading-journal-x.png"
+  install -Dm644 packaging/arch/trading-journal-x.desktop \
+    "$pkgdir/usr/share/applications/trading-journal-x.desktop"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

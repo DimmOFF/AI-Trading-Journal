@@ -114,7 +114,7 @@ pub fn detect(rows: &[TradeRow], settings: &Value, tz: Tz) -> Vec<Flag> {
             ),
             trade_ids: revenge.iter().map(|r| r.id).collect(),
             cost,
-            extra: json!({"bigger_size": bigger, "win_rate": round_n(wr, 3)}),
+            extra: json!({"bigger_size": bigger, "win_rate": round_n(wr, 3), "minutes": minutes}),
         });
     }
 
@@ -153,7 +153,7 @@ pub fn detect(rows: &[TradeRow], settings: &Value, tz: Tz) -> Vec<Flag> {
             ),
             trade_ids: excess.iter().map(|r| r.id).collect(),
             cost,
-            extra: json!({"days": days.iter().take(20).collect::<Vec<_>>()}),
+            extra: json!({"days": days.iter().take(20).collect::<Vec<_>>(), "limit": limit}),
         });
     }
 
@@ -177,7 +177,7 @@ pub fn detect(rows: &[TradeRow], settings: &Value, tz: Tz) -> Vec<Flag> {
             ),
             trade_ids: no_sl.iter().map(|r| r.id).collect(),
             cost,
-            extra: json!({}),
+            extra: json!({"worst": worst}),
         });
     }
 
@@ -217,7 +217,7 @@ pub fn detect(rows: &[TradeRow], settings: &Value, tz: Tz) -> Vec<Flag> {
             ),
             trade_ids: late.iter().map(|r| r.id).collect(),
             cost,
-            extra: json!({"median_delay_seconds": median_delay}),
+            extra: json!({"median_delay_seconds": median_delay, "total": rows.len()}),
         });
     }
 
@@ -280,7 +280,7 @@ pub fn detect(rows: &[TradeRow], settings: &Value, tz: Tz) -> Vec<Flag> {
             ),
             trade_ids: oversized.iter().map(|r| r.id).collect(),
             cost: excess_loss,
-            extra: json!({}),
+            extra: json!({"worst_r": worst}),
         });
     }
 
@@ -341,7 +341,7 @@ pub fn detect(rows: &[TradeRow], settings: &Value, tz: Tz) -> Vec<Flag> {
             ),
             trade_ids: early.iter().map(|r| r.id).collect(),
             cost: -left,
-            extra: json!({"left_on_table": round_n(left, 2)}),
+            extra: json!({"left_on_table": round_n(left, 2), "capture": capture}),
         });
     }
 
@@ -362,7 +362,10 @@ pub fn detect(rows: &[TradeRow], settings: &Value, tz: Tz) -> Vec<Flag> {
     for pair in by_open.windows(2) {
         let (prev, cur) = (pair[0], pair[1]);
         let median = medians.get(cur.instrument.as_str()).copied().unwrap_or(0.0);
-        if prev.is_loss() && cur.volume > 1.5 * median && cur.volume > prev.volume {
+        // A new day is a fresh plan; only a jump in size on the same day reads as tilt.
+        let same_day = prev.close_time.with_timezone(&tz).date_naive()
+            == cur.open_time.with_timezone(&tz).date_naive();
+        if same_day && prev.is_loss() && cur.volume > 1.5 * median && cur.volume > prev.volume {
             tilt.push(cur);
         }
     }
@@ -374,7 +377,7 @@ pub fn detect(rows: &[TradeRow], settings: &Value, tz: Tz) -> Vec<Flag> {
             title: "Sizing up after a loss".into(),
             severity: if cost < 0.0 { "high" } else { "medium" },
             description: format!(
-                "{} time{} the next trade after a loss was over 1.5x your usual size, net {}.",
+                "{} time{} the trade right after a loss on the same day was over 1.5x your usual size, net {}.",
                 tilt.len(),
                 plural,
                 fmt_money(cost)
@@ -414,7 +417,7 @@ pub fn detect(rows: &[TradeRow], settings: &Value, tz: Tz) -> Vec<Flag> {
                     ),
                     trade_ids: members.iter().map(|r| r.id).collect(),
                     cost: net,
-                    extra: json!({"key": key, "stats": Value::Object(compact_summary(&members))}),
+                    extra: json!({"key": key, "stats": Value::Object(compact_summary(&members)), "overall_win_rate": round_n(overall_wr, 3)}),
                 });
             }
         }
@@ -431,7 +434,7 @@ pub fn detect(rows: &[TradeRow], settings: &Value, tz: Tz) -> Vec<Flag> {
             ),
             trade_ids: vec![],
             cost: 0.0,
-            extra: json!({}),
+            extra: json!({"streak": summary["max_consecutive_losses"].as_i64().unwrap_or(0)}),
         });
     }
 
@@ -563,5 +566,30 @@ mod tests {
         assert_eq!(trend[0]["net_pnl"], -6.0);
         assert_eq!(trend[1]["date"], "2026-01-12");
         assert_eq!(trend[1]["net_pnl"], -6.0);
+    }
+
+    #[test]
+    fn size_up_after_a_loss_only_counts_the_same_day() {
+        let at = |d: u32, h: u32| Utc.with_ymd_and_hms(2026, 1, d, h, 0, 0).unwrap();
+        let sized = |id: i64, net: f64, volume: f64, open: DateTime<Utc>, close: DateTime<Utc>| {
+            let mut r = row(id, net, close);
+            r.volume = volume;
+            r.open_time = open;
+            r.close_time = close;
+            r
+        };
+        let rows = vec![
+            sized(1, -10.0, 0.1, at(5, 10), at(5, 11)),
+            sized(2, 5.0, 1.0, at(5, 12), at(5, 13)),
+            sized(3, -10.0, 0.1, at(6, 10), at(6, 11)),
+            sized(4, 5.0, 1.0, at(7, 12), at(7, 13)),
+        ];
+
+        let flags = detect(&rows, &json!({}), chrono_tz::UTC);
+        let tilt = flags
+            .iter()
+            .find(|f| f.code == "size_up_after_loss")
+            .expect("sizing flag");
+        assert_eq!(tilt.trade_ids, vec![2]);
     }
 }

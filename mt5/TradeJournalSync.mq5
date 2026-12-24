@@ -12,7 +12,7 @@
 //|    excursions_<login>.csv  high/low while each position was open |
 //|    stops_<login>.csv       first stop-loss seen on each position  |
 //+------------------------------------------------------------------+
-#property copyright   "Trading Journal"
+#property copyright   "Trading Journal X"
 #property version     "1.11"
 #property description "Exports account history to Common\\Files\\TradeJournal for the local trading journal. Read-only: never trades."
 
@@ -22,8 +22,15 @@ input string InpFolder            = "TradeJournal"; // Export folder under Commo
 input int    InpTimerSeconds      = 5;              // Check for changes every N seconds
 input int    InpExcursionDays     = 0;              // Compute MFE/MAE for positions closed in the last N days (0 = all history)
 input int    InpExcursionsPerPass = 200;            // Max MFE/MAE calculations per pass
+input ENUM_TIMEFRAMES InpTf1      = PERIOD_M1;      // Chart timeframe 1 exported around each closed position
+input ENUM_TIMEFRAMES InpTf2      = PERIOD_M5;      // Chart timeframe 2 (repeat a value to export fewer)
+input ENUM_TIMEFRAMES InpTf3      = PERIOD_M15;     // Chart timeframe 3
+input ENUM_TIMEFRAMES InpTf4      = PERIOD_H1;      // Chart timeframe 4
+input int    InpCandlesBefore     = 60;             // Candles before the entry
+input int    InpCandlesAfter      = 30;             // Candles after the exit
+input int    InpCandleDays        = 30;             // Export charts for positions closed in the last N days (0 = all history)
 
-#define EA_VERSION         "1.11"
+#define EA_VERSION         "1.13"
 #define POSITIONS_UNSET    "<unset>"
 #define HEARTBEAT_SECONDS  60
 #define HISTORY_CHECK_SECS 30
@@ -35,6 +42,7 @@ int      g_lastDealCount    = -1;
 string   g_lastPositions    = POSITIONS_UNSET; // forces the first write
 datetime g_lastHistoryCheck = 0;
 datetime g_lastAccountWrite = 0;
+datetime g_candlesDue       = 0; // when the next after-exit candles can be filled
 
 // MFE/MAE cache, persisted to excursions_<login>.csv
 long               g_excIds[];
@@ -49,6 +57,11 @@ long               g_stopIds[];
 double             g_stopSl[];
 long               g_stopTime[];
 CHashMap<long,int> g_stopIndex;
+
+// Last candle export attempt per position and timeframe, so a symbol without
+// history is not re-requested on every timer tick, and how many attempts failed.
+CHashMap<string,datetime> g_candleTry;
+CHashMap<string,int>      g_candleFails;
 
 //+------------------------------------------------------------------+
 int OnInit()
@@ -96,6 +109,12 @@ void OnTimer()
       g_lastPositions = POSITIONS_UNSET;
       LoadExcursions();
       LoadStops();
+     }
+
+   if(g_candlesDue > 0 && TimeCurrent() >= g_candlesDue)
+     {
+      g_candlesDue = 0;
+      g_dirty      = true;
      }
 
    // Safety net for deals that arrived without a transaction event.
@@ -373,6 +392,152 @@ void ExportAll()
      }
    if(computed > 0)
       SaveExcursions();
+
+   ExportCandles(posIds, posSym, posOpen, posClose, posIn, posOut, posReversed);
+  }
+
+//+------------------------------------------------------------------+
+//| A slice of price action around each closed position, one file    |
+//| per position and timeframe (candles_<login>_<position>_<tf>).    |
+//+------------------------------------------------------------------+
+string PeriodName(const ENUM_TIMEFRAMES period)
+  {
+   string s = EnumToString(period);
+   StringReplace(s, "PERIOD_", "");
+   return(s);
+  }
+
+void CandlePeriods(ENUM_TIMEFRAMES &out[])
+  {
+   ENUM_TIMEFRAMES all[4] = {InpTf1, InpTf2, InpTf3, InpTf4};
+   ArrayResize(out, 0);
+   for(int i = 0; i < 4; i++)
+     {
+      if(PeriodSeconds(all[i]) <= 0)
+         continue;
+      bool seen = false;
+      for(int j = 0; j < ArraySize(out); j++)
+         if(out[j] == all[i])
+            seen = true;
+      if(seen)
+         continue;
+      int n = ArraySize(out);
+      ArrayResize(out, n + 1);
+      out[n] = all[i];
+     }
+  }
+
+void ScheduleCandles(const datetime at)
+  {
+   if(g_candlesDue == 0 || at < g_candlesDue)
+      g_candlesDue = at;
+  }
+
+// Fill the after-exit window one bar at a time, so a chart grows instead of
+// waiting for the whole window to pass.
+void ScheduleCandleGrowth(const datetime to, const int seconds)
+  {
+   datetime next = (datetime)((long)TimeCurrent() + (long)seconds);
+   if(next > to)
+      next = to;
+   ScheduleCandles(next);
+  }
+
+// Seconds since the epoch when the candle file was written; 0 when missing or
+// written by an older EA build. The stamp is in server time, like `to`.
+datetime CandleExportedAt(const string path)
+  {
+   int h = FileOpen(path, FILE_READ | FILE_TXT | FILE_ANSI | FILE_COMMON, 0, CP_UTF8);
+   if(h == INVALID_HANDLE)
+      return(0);
+   string body = "";
+   while(!FileIsEnding(h))
+      body += FileReadString(h);
+   FileClose(h);
+   int at = StringFind(body, "\"exported_at\":");
+   if(at < 0)
+      return(0);
+   return((datetime)StringToInteger(StringSubstr(body, at + 14, 20)));
+  }
+
+void ExportCandles(const long &ids[], const string &syms[], const datetime &opens[],
+                   const datetime &closes[], const double &ins[], const double &outs[],
+                   const bool &reversed[])
+  {
+   ENUM_TIMEFRAMES periods[];
+   CandlePeriods(periods);
+   if(ArraySize(periods) == 0)
+      return;
+   datetime cutoff = InpCandleDays > 0
+                     ? TimeCurrent() - (datetime)((long)InpCandleDays * 86400)
+                     : 0;
+   g_candlesDue = 0;
+   for(int k = 0; k < ArraySize(ids); k++)
+     {
+      if(reversed[k] || ins[k] <= 0 || outs[k] + 1e-8 < ins[k] || closes[k] < cutoff)
+         continue;
+      for(int p = 0; p < ArraySize(periods); p++)
+        {
+         string tf   = PeriodName(periods[p]);
+         string path = Path("candles") + "_" + I(ids[k]) + "_" + tf + ".json";
+         int seconds = PeriodSeconds(periods[p]);
+         datetime from = (datetime)((long)opens[k] - (long)InpCandlesBefore * seconds);
+         datetime to   = (datetime)((long)closes[k] + (long)InpCandlesAfter * seconds);
+         // Written at the close, the file has no future bars yet. Keep filling
+         // it as the after-exit window grows.
+         if(FileIsExist(path, FILE_COMMON))
+           {
+            if(CandleExportedAt(path) >= to)
+               continue;
+            if(TimeCurrent() < to)
+              {
+               ScheduleCandleGrowth(to, seconds);
+               continue;
+              }
+           }
+         MqlRates rates[];
+         int n = CopyRates(syms[k], periods[p], from, to, rates);
+         if(n <= 0)
+           {
+            string key = I(ids[k]) + "|" + tf;
+            datetime lastTry;
+            if(g_candleTry.TryGetValue(key, lastTry) && TimeLocal() - lastTry < 60)
+              {
+               ScheduleCandles((datetime)((long)TimeCurrent() + 60));
+               continue;
+              }
+            if(!g_candleTry.TrySetValue(key, TimeLocal()))
+               g_candleTry.Add(key, TimeLocal());
+            // Bars may still be downloading: ask for another pass, but give up
+            // after a few so a delisted symbol cannot keep the export awake.
+            int fails = 0;
+            g_candleFails.TryGetValue(key, fails);
+            if(fails + 1 < MAX_EXC_ATTEMPTS)
+              {
+               if(!g_candleFails.TrySetValue(key, fails + 1))
+                  g_candleFails.Add(key, fails + 1);
+               g_dirty = true;
+              }
+            continue;
+           }
+
+         string body = "{\"position_id\":" + I(ids[k]) + ",\"symbol\":" + J(syms[k])
+                       + ",\"period\":" + J(tf) + ",\"exported_at\":" + I((long)TimeCurrent())
+                       + ",\"rates\":[";
+         for(int i = 0; i < n; i++)
+           {
+            if(i > 0)
+               body += ",";
+            body += "[" + I((long)rates[i].time) + "," + N(rates[i].open) + "," + N(rates[i].high)
+                    + "," + N(rates[i].low) + "," + N(rates[i].close) + "]";
+           }
+         body += "]}";
+         if(!WriteFileAtomic(path, body))
+            continue;
+         if(TimeCurrent() < to)
+            ScheduleCandleGrowth(to, seconds);
+        }
+     }
   }
 
 void ExportPositionsIfChanged()

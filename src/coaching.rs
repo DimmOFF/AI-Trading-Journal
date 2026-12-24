@@ -10,7 +10,7 @@ use serde_json::{json, Map, Value};
 use crate::accounts::{account_overview, balance_curve};
 use crate::analytics::{
     compact_summary, daily_pnl, day_stat_json, drawdown_stats, equity_curve, excursion_stats, group_stats,
-    heatmap, instrument_verdict, r_histogram, summarize, TradeRow,
+    heatmap, instrument_verdict, macro_window, r_histogram, summarize, TradeRow,
 };
 use crate::behavior::{detect, mistake_cost};
 use crate::insights::{insights_for, instrument_insights, overall_insights};
@@ -18,7 +18,7 @@ use crate::journal::{day_note_dict, day_notes_between};
 use crate::model::Trade;
 use crate::reports::{latest_instrument_section, list_reports};
 use crate::settings::get_all_settings;
-use crate::trades::{get_tz, load_rows, local_day_start, query_trades, TradeFilter};
+use crate::trades::{account_clause, get_tz, load_rows, local_day_start, query_trades, TradeFilter};
 use crate::util::{db_date, round_n};
 
 const PERIODS: [(&str, i64); 4] = [("week", 7), ("month", 30), ("quarter", 91), ("year", 365)];
@@ -77,13 +77,14 @@ pub fn instrument_breakdown(conn: &Connection, f: &TradeFilter) -> Result<Vec<Va
 /// one point for one lot from the broker's tick value
 /// (`tick_value * point / tick_size`) and the balance of the selected account.
 fn size_spec(conn: &Connection, canonical: &str, f: &TradeFilter) -> Value {
+    let account_id = f.account_ids.as_ref().and_then(|ids| ids.first()).copied();
     let spec = conn
         .query_row(
             "SELECT point, tick_size, tick_value, profit_ccy FROM symbols
              WHERE canonical = ?1 AND point > 0 AND tick_size > 0 AND tick_value > 0
                AND (?2 IS NULL OR account_id = ?2)
              ORDER BY id DESC LIMIT 1",
-            rusqlite::params![canonical, f.account_id],
+            rusqlite::params![canonical, account_id],
             |r| {
                 Ok((
                     r.get::<_, f64>(0)?,
@@ -97,7 +98,7 @@ fn size_spec(conn: &Connection, canonical: &str, f: &TradeFilter) -> Value {
     let Some((point, tick_size, tick_value, currency)) = spec else {
         return Value::Null;
     };
-    let balance = f.account_id.and_then(|id| {
+    let balance = account_id.and_then(|id| {
         conn.query_row("SELECT balance FROM accounts WHERE id = ?1", [id], |r| r.get::<_, Option<f64>>(0))
             .ok()
             .flatten()
@@ -239,8 +240,17 @@ pub fn coaching_context(
     let previous_report = match list_reports(conn, 1, None).into_iter().next() {
         Some(r) => json!({
             "id": r.id,
+            "kind": r.kind,
             "title": r.title,
             "created_at": crate::util::iso(r.created_at, chrono_tz::UTC),
+            "period_start": r.period_start.map(db_date),
+            "period_end": r.period_end.map(db_date),
+            "symbol": r.symbol,
+            "summary": r.summary,
+            "strengths": r.content.get("strengths").cloned().unwrap_or_else(|| json!([])),
+            "weaknesses": r.content.get("weaknesses").cloned().unwrap_or_else(|| json!([])),
+            "discipline_score": r.content.get("discipline_score").cloned().unwrap_or(Value::Null),
+            "progress_vs_previous": r.content.get("progress_vs_previous").cloned().unwrap_or(Value::Null),
             "action_plan": r.content.get("action_plan").cloned().unwrap_or_else(|| json!([])),
         }),
         None => Value::Null,
@@ -319,7 +329,7 @@ fn _previous(conn: &Connection, f: &TradeFilter) -> Result<Option<Value>, String
     let prev = TradeFilter {
         date_from: Some(from - Duration::days(span)),
         date_to: Some(from - Duration::days(1)),
-        account_id: f.account_id,
+        account_ids: f.account_ids.clone(),
         ..Default::default()
     };
     let rows = load_rows(conn, Some(&prev))?;
@@ -381,7 +391,7 @@ fn week_progress(
         Some(&TradeFilter {
             date_from: Some(monday),
             date_to: Some(today),
-            account_id: f.account_id,
+            account_ids: f.account_ids.clone(),
             ..Default::default()
         }),
     )?;
@@ -413,22 +423,27 @@ fn week_progress(
 /// (the latest one wins, since one terminal can serve several accounts) and
 /// closed trades from the last 30 days with no journal entry.
 fn sync_health(conn: &Connection, f: &TradeFilter) -> Value {
+    let (scope, params) = account_clause("id", f.account_ids.as_deref());
     let silent_hours: Option<f64> = conn
         .query_row(
-            "SELECT (julianday('now') - julianday(MAX(ea_seen_at))) * 24 FROM accounts
-             WHERE source = 'mt5' AND ea_seen_at IS NOT NULL AND (?1 IS NULL OR id = ?1)",
-            [f.account_id],
+            &format!(
+                "SELECT (julianday('now') - julianday(MAX(ea_seen_at))) * 24 FROM accounts
+                 WHERE source = 'mt5' AND ea_seen_at IS NOT NULL{scope}"
+            ),
+            rusqlite::params_from_iter(params.iter()),
             |r| r.get(0),
         )
         .ok()
         .flatten();
+    let (scope, params) = account_clause("t.account_id", f.account_ids.as_deref());
     let unnoted: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM trades t LEFT JOIN trade_journal j ON j.trade_id = t.id
-             WHERE t.status = 'closed' AND j.trade_id IS NULL
-               AND t.close_time >= datetime('now', '-30 days')
-               AND (?1 IS NULL OR t.account_id = ?1)",
-            [f.account_id],
+            &format!(
+                "SELECT COUNT(*) FROM trades t LEFT JOIN trade_journal j ON j.trade_id = t.id
+                 WHERE t.status = 'closed' AND j.trade_id IS NULL
+                   AND t.close_time >= datetime('now', '-30 days'){scope}"
+            ),
+            rusqlite::params_from_iter(params.iter()),
             |r| r.get(0),
         )
         .unwrap_or(0);
@@ -436,6 +451,22 @@ fn sync_health(conn: &Connection, f: &TradeFilter) -> Value {
         "ea_silent_hours": silent_hours.map(|h| round_n(h.max(0.0), 1)),
         "unnoted_trades": unnoted,
     })
+}
+
+/// Sessions with no trades in the period still get a row, so a configured market
+/// never drops off the dashboard because its hours had no trades.
+fn session_breakdown(rows: &[TradeRow], tz: Tz, settings: &Value) -> Result<Vec<Value>, String> {
+    let mut groups = group_stats(rows, "session", tz)?;
+    for s in settings["sessions"].as_array().into_iter().flatten() {
+        let Some(name) = s["name"].as_str() else { continue };
+        if groups.iter().any(|g| g["key"].as_str() == Some(name)) {
+            continue;
+        }
+        let mut zero = compact_summary(&[]);
+        zero.insert("key".into(), json!(name));
+        groups.push(Value::Object(zero));
+    }
+    Ok(groups)
 }
 
 pub fn dashboard(conn: &Connection, f: &TradeFilter) -> Result<Value, String> {
@@ -448,22 +479,25 @@ pub fn dashboard(conn: &Connection, f: &TradeFilter) -> Result<Value, String> {
         Some(&TradeFilter {
             date_from: Some(today),
             date_to: Some(today),
-            account_id: f.account_id,
+            account_ids: f.account_ids.clone(),
             ..Default::default()
         }),
     )?;
     let start = f.date_from.map(|d| local_day_start(d, tz));
     let end = f.date_to.map(|d| local_day_start(d.succ_opt().unwrap_or(d), tz));
+    let (scope, scope_params) = account_clause("account_id", f.account_ids.as_deref());
     let (open_trades, floating): (i64, f64) = conn
         .query_row(
-            "SELECT COUNT(*), COALESCE(SUM(floating_pnl), 0.0) FROM trades
-             WHERE status = 'open' AND (?1 IS NULL OR account_id = ?1)",
-            [f.account_id],
+            &format!(
+                "SELECT COUNT(*), COALESCE(SUM(floating_pnl), 0.0) FROM trades
+                 WHERE status = 'open'{scope}"
+            ),
+            rusqlite::params_from_iter(scope_params.iter()),
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap_or((0, 0.0));
     let today_net: f64 = today_rows.iter().map(|r| r.net_pnl).sum();
-    let account = account_overview(conn, f.account_id);
+    let account = account_overview(conn, f.account_ids.as_deref());
     let balance = account["total"]["balance"].as_f64();
     let settings = get_all_settings(conn);
     let mut today = daily_limits(today_rows.len(), today_net, balance, &settings);
@@ -480,7 +514,7 @@ pub fn dashboard(conn: &Connection, f: &TradeFilter) -> Result<Value, String> {
             "to": f.date_to.map(db_date),
         },
         "account": account,
-        "balance": balance_curve(conn, start, end, f.account_id),
+        "balance": balance_curve(conn, start, end, f.account_ids.as_deref()),
         "previous": _previous(conn, f)?,
         "today": today,
         "week": week_progress(conn, f, balance, &settings)?,
@@ -489,9 +523,10 @@ pub fn dashboard(conn: &Connection, f: &TradeFilter) -> Result<Value, String> {
         "equity": equity_curve(&rows),
         "daily": daily,
         "by_instrument": group_stats(&rows, "instrument", tz)?,
-        "by_session": group_stats(&rows, "session", tz)?,
+        "by_session": session_breakdown(&rows, tz, &settings)?,
         "by_setup": group_stats(&rows, "setup", tz)?,
         "heatmap": heatmap(&rows, tz),
+        "macro": macro_window(&rows, tz),
         "r_histogram": r_histogram(&rows),
         "drawdown": drawdown_stats(&rows, tz),
         "excursions": excursion_stats(&rows),
@@ -549,7 +584,7 @@ mod tests {
         )
         .unwrap();
 
-        let f = TradeFilter { account_id: Some(1), ..Default::default() };
+        let f = TradeFilter { account_ids: Some(vec![1]), ..Default::default() };
         let size = size_spec(&conn, "XAUUSD", &f);
         assert_eq!(size["point_value"], 1.0);
         assert_eq!(size["balance"], 5000.0);
@@ -635,5 +670,23 @@ mod tests {
         assert_eq!(week["min_avg_r"], 0.5);
         assert_eq!(week["trades"], 0);
         assert_eq!(week["note_streak"], 0);
+    }
+
+    #[test]
+    fn coaching_context_carries_the_previous_reports_scope() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!("schema.sql")).unwrap();
+        conn.execute(
+            "INSERT INTO ai_reports (created_at, kind, period_start, period_end, title, summary, content, source)
+             VALUES (datetime('now'), 'weekly', '2026-11-16', '2026-11-22', 'Week 47', 'Solid week.',
+                     '{\"action_plan\": [\"Cut the overtrading\"], \"discipline_score\": 7}', 'claude-mcp')",
+            [],
+        )
+        .unwrap();
+        let context = coaching_context(&conn, Some("week"), None, None, None).unwrap();
+        assert_eq!(context["previous_report"]["period_start"], "2026-11-16");
+        assert_eq!(context["previous_report"]["summary"], "Solid week.");
+        assert_eq!(context["previous_report"]["discipline_score"], 7);
+        assert_eq!(context["previous_report"]["action_plan"][0], "Cut the overtrading");
     }
 }

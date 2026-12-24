@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds a universal (Apple Silicon + Intel) macOS app and a DMG:
-#   dist/macos/TradingJournal-<version>-macos-universal.dmg
+#   dist/macos/TradingJournalX-<version>-macos-universal.dmg
 #
 # Needs: Xcode command line tools, Node.js/npm, Rust (rustup), and both
 # darwin targets (the script installs them).
@@ -8,7 +8,7 @@
 # The bundle is signed ad-hoc: there is no Apple Developer ID behind it, so
 # macOS quarantines a copy that came from the internet and refuses the first
 # launch. Right-click > Open once, or:
-#   xattr -dr com.apple.quarantine "/Applications/Trading Journal.app"
+#   xattr -dr com.apple.quarantine "/Applications/Trading Journal X.app"
 set -euo pipefail
 cd "$(dirname "$0")/.."
 CRATE="$(pwd)"
@@ -27,15 +27,15 @@ cargo build --release --target aarch64-apple-darwin
 cargo build --release --target x86_64-apple-darwin
 
 OUT="$CRATE/dist/macos"
-APP="$OUT/Trading Journal.app"
+APP="$OUT/Trading Journal X.app"
 rm -rf "$OUT"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 lipo -create \
-  "$CRATE/target/aarch64-apple-darwin/release/tj" \
-  "$CRATE/target/x86_64-apple-darwin/release/tj" \
-  -output "$APP/Contents/MacOS/tj"
-chmod +x "$APP/Contents/MacOS/tj"
+  "$CRATE/target/aarch64-apple-darwin/release/TradingJournalX" \
+  "$CRATE/target/x86_64-apple-darwin/release/TradingJournalX" \
+  -output "$APP/Contents/MacOS/TradingJournalX"
+chmod +x "$APP/Contents/MacOS/TradingJournalX"
 cp "$CRATE/assets/icon.icns" "$APP/Contents/Resources/icon.icns"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
@@ -43,10 +43,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>Trading Journal</string>
-  <key>CFBundleDisplayName</key><string>Trading Journal</string>
-  <key>CFBundleIdentifier</key><string>local.tradingjournal.desktop</string>
-  <key>CFBundleExecutable</key><string>tj</string>
+  <key>CFBundleName</key><string>Trading Journal X</string>
+  <key>CFBundleDisplayName</key><string>Trading Journal X</string>
+  <key>CFBundleIdentifier</key><string>local.tradingjournalx.desktop</string>
+  <key>CFBundleExecutable</key><string>TradingJournalX</string>
   <key>CFBundleIconFile</key><string>icon.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
@@ -64,12 +64,12 @@ codesign --force --sign - "$APP"
 STAGE="$(mktemp -d)"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
-hdiutil create -quiet -volname "Trading Journal" -srcfolder "$STAGE" -ov -format UDZO \
-  "$OUT/TradingJournal-$VERSION-macos-universal.dmg"
+hdiutil create -quiet -volname "Trading Journal X" -srcfolder "$STAGE" -ov -format UDZO \
+  "$OUT/TradingJournalX-$VERSION-macos-universal.dmg"
 rm -rf "$STAGE"
 
-echo "Built $OUT/TradingJournal-$VERSION-macos-universal.dmg"
+echo "Built $OUT/TradingJournalX-$VERSION-macos-universal.dmg"
 echo
 echo "Ad-hoc signed, not notarized: a downloaded copy is quarantined and macOS"
 echo "refuses the first launch. Either right-click the app > Open once, or run:"
-echo "  xattr -dr com.apple.quarantine \"/Applications/Trading Journal.app\""
+echo "  xattr -dr com.apple.quarantine \"/Applications/Trading Journal X.app\""

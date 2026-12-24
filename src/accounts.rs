@@ -12,11 +12,12 @@ use crate::settings::get_setting;
 use crate::util::{db_dt, db_dt_opt, iso, iso_utc, now, parse_dt, round_n};
 
 const DEPOSIT_TYPES: [&str; 1] = ["balance"];
-const KINDS: [&str; 4] = ["challenge1", "challenge2", "proplive", "real"];
-const GROUPS: [(&str, &str); 5] = [
+const KINDS: [&str; 5] = ["challenge1", "challenge2", "proplive", "real", "demo"];
+const GROUPS: [(&str, &str); 6] = [
     ("prop_phase", "Prop phase"),
     ("prop_live", "Prop live"),
     ("real", "Real"),
+    ("demo", "Demo"),
     ("unclassified", "Unclassified"),
     ("archive", "Archive"),
 ];
@@ -106,6 +107,7 @@ fn group_key(kind: Option<&str>) -> &'static str {
         Some("challenge1") | Some("challenge2") => "prop_phase",
         Some("proplive") => "prop_live",
         Some("real") => "real",
+        Some("demo") => "demo",
         _ => "unclassified",
     }
 }
@@ -115,10 +117,10 @@ fn group_key(kind: Option<&str>) -> &'static str {
 /// `scope` narrows the list to one account; group totals and the primary
 /// currency always come from the full list so switching accounts does not
 /// change the currency of the totals.
-pub fn account_overview(conn: &Connection, scope: Option<i64>) -> Value {
+pub fn account_overview(conn: &Connection, scope: Option<&[i64]>) -> Value {
     let all = visible_accounts(conn);
     let scoped: Vec<Account> = match scope {
-        Some(id) => all.iter().filter(|a| a.id == id).cloned().collect(),
+        Some(ids) => all.iter().filter(|a| ids.contains(&a.id)).cloned().collect(),
         None => all.clone(),
     };
     let currency = match scope {
@@ -173,6 +175,9 @@ pub fn account_overview(conn: &Connection, scope: Option<i64>) -> Value {
             "min_days": a.min_days,
             "profit_split_pct": a.profit_split_pct,
             "challenge_cost": a.challenge_cost,
+            "max_positions": a.max_positions,
+            "news_minutes": a.news_minutes,
+            "weekend_rule": a.weekend_rule,
             "archived": a.archived_at.is_some(),
             "balance": round_n(balance, 2),
             "equity": round_n(equity, 2),
@@ -328,6 +333,10 @@ fn broker_day_start(now: DateTime<Utc>, offset_sec: i64) -> DateTime<Utc> {
 /// when it was never set. All balances are closed-balance: floating P&L is
 /// shown separately by the overview and is not part of a prop rule.
 pub fn prop_metrics(conn: &Connection, a: &Account, balance: f64, now: DateTime<Utc>) -> Value {
+    // Real and demo accounts have no prop rules; the settings hide their fields.
+    if matches!(a.kind.as_deref(), Some("real" | "demo")) {
+        return Value::Null;
+    }
     let Some(initial) = a.initial_balance.or_else(|| first_deposit(conn, a.id)) else {
         return Value::Null;
     };
@@ -354,6 +363,13 @@ pub fn prop_metrics(conn: &Connection, a: &Account, balance: f64, now: DateTime<
     let daily_limit = a.daily_dd_pct.map(|p| initial * p / 100.0);
     let daily_remaining = daily_limit.map(|l| l - daily_used);
     let daily_breached = daily_limit.map(|l| daily_used >= l - 1e-9);
+    let open_positions: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM trades WHERE account_id = ?1 AND status = 'open'",
+            [a.id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
 
     // The trader's share of the profit, less what the attempt cost: the money
     // actually earned on the prop. A losing phase pays nothing, so the fee is
@@ -373,7 +389,7 @@ pub fn prop_metrics(conn: &Connection, a: &Account, balance: f64, now: DateTime<
          WHERE account_id = ?1 AND status = 'closed' AND close_time IS NOT NULL
            AND (?2 IS NULL OR close_time >= ?2)",
     ) {
-        if let Ok(rows) = stmt.query_map(rusqlite::params![a.id, phase], |r| {
+        if let Ok(rows) = stmt.query_map(rusqlite::params![a.id, &phase], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?))
         }) {
             for (close, net) in rows.flatten() {
@@ -388,6 +404,37 @@ pub fn prop_metrics(conn: &Connection, a: &Account, balance: f64, now: DateTime<
     let best_day = by_day.values().copied().fold(0.0, f64::max);
     let phase_profit: f64 = by_day.values().sum();
     let consistency = (phase_profit > 0.0 && best_day > 0.0).then(|| best_day / phase_profit);
+
+    // News and weekend rules look at the trades of this phase too.
+    let news_minutes = a.news_minutes.filter(|m| *m > 0);
+    let weekend_rule = a.weekend_rule == Some(true);
+    let mut rule_trades: Vec<crate::news::RuleTrade> = Vec::new();
+    if news_minutes.is_some() || weekend_rule {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT symbol, open_time, close_time FROM trades
+             WHERE account_id = ?1 AND (?2 IS NULL OR open_time >= ?2 OR status = 'open')",
+        ) {
+            if let Ok(rows) = stmt.query_map(rusqlite::params![a.id, &phase], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            }) {
+                for (symbol, open, close) in rows.flatten() {
+                    if let Some(open) = parse_dt(&open) {
+                        rule_trades.push(crate::news::RuleTrade {
+                            symbol,
+                            open,
+                            close: close.as_deref().and_then(parse_dt),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    let news_violations = news_minutes.and_then(|m| crate::news::news_violations(conn, a.id, &rule_trades, m));
+    let weekend_violations = weekend_rule.then(|| crate::news::weekend_violations(&rule_trades, now));
 
     json!({
         "initial_balance": round_n(initial, 2),
@@ -420,6 +467,15 @@ pub fn prop_metrics(conn: &Connection, a: &Account, balance: f64, now: DateTime<
         "payout": payout.map(|v| round_n(v, 2)),
         "attempt_cost": a.challenge_cost,
         "attempt_roi": attempt_roi.map(|v| round_n(v, 4)),
+        "open_positions": open_positions,
+        "max_positions": a.max_positions,
+        "positions_ok": a.max_positions.map(|m| open_positions <= m),
+        "news_minutes": news_minutes,
+        "news_violations": news_violations,
+        "news_ok": news_violations.map(|v| v == 0),
+        "weekend_rule": a.weekend_rule,
+        "weekend_violations": weekend_violations,
+        "weekend_ok": weekend_violations.map(|v| v == 0),
     })
 }
 
@@ -495,11 +551,11 @@ pub fn balance_curve(
     conn: &Connection,
     start: Option<DateTime<Utc>>,
     end: Option<DateTime<Utc>>,
-    scope: Option<i64>,
+    scope: Option<&[i64]>,
 ) -> Vec<Value> {
     let accounts = visible_accounts(conn);
     let ids: Vec<i64> = match scope {
-        Some(id) => accounts.iter().filter(|a| a.id == id).map(|a| a.id).collect(),
+        Some(ids) => accounts.iter().filter(|a| ids.contains(&a.id)).map(|a| a.id).collect(),
         None => {
             let mt5 = mt5_accounts(conn);
             let currency = primary_currency(&mt5);
@@ -643,6 +699,14 @@ pub fn patch_account(conn: &Connection, id: i64, body: &Map<String, Value>) -> R
     let min_days = patch_number(body, "min_days", a.min_days.map(|v| v as f64))?.map(|v| v.max(0.0) as i64);
     let profit_split_pct = patch_number(body, "profit_split_pct", a.profit_split_pct)?;
     let challenge_cost = patch_number(body, "challenge_cost", a.challenge_cost)?;
+    let max_positions = patch_number(body, "max_positions", a.max_positions.map(|v| v as f64))?.map(|v| v as i64);
+    let news_minutes = patch_number(body, "news_minutes", a.news_minutes.map(|v| v as f64))?.map(|v| v as i64);
+    let weekend_rule = match body.get("weekend_rule") {
+        None => a.weekend_rule,
+        Some(Value::Bool(v)) => Some(*v),
+        Some(Value::Null) => None,
+        Some(_) => return Err("weekend_rule must be a boolean".to_string()),
+    };
     let archived_at = match body.get("archived") {
         None => a.archived_at,
         Some(Value::Bool(true)) => Some(now()),
@@ -655,6 +719,7 @@ pub fn patch_account(conn: &Connection, id: i64, body: &Map<String, Value>) -> R
             target_pct = :target_pct, max_dd_pct = :max_dd_pct, daily_dd_pct = :daily_dd_pct,
             consistency_pct = :consistency_pct, min_days = :min_days,
             profit_split_pct = :profit_split_pct, challenge_cost = :challenge_cost,
+            max_positions = :max_positions, news_minutes = :news_minutes, weekend_rule = :weekend_rule,
             dd_mode = :dd_mode, archived_at = :archived_at
          WHERE id = :id",
         named_params! {
@@ -668,6 +733,9 @@ pub fn patch_account(conn: &Connection, id: i64, body: &Map<String, Value>) -> R
             ":min_days": min_days,
             ":profit_split_pct": profit_split_pct,
             ":challenge_cost": challenge_cost,
+            ":max_positions": max_positions,
+            ":news_minutes": news_minutes,
+            ":weekend_rule": weekend_rule,
             ":dd_mode": dd_mode,
             ":archived_at": db_dt_opt(archived_at),
             ":id": id,
@@ -771,6 +839,17 @@ mod tests {
     }
 
     #[test]
+    fn real_and_demo_accounts_have_no_prop_rules() {
+        let conn = conn();
+        let id = account(&conn, "1", Some(10_000.0), Some(10.0), Some(5.0), Some(2.0), "static", 0);
+        for kind in ["real", "demo"] {
+            patch_account(&conn, id, json!({ "kind": kind }).as_object().unwrap()).unwrap();
+            let a = get_account(&conn, id).unwrap().unwrap();
+            assert!(prop_metrics(&conn, &a, 10_000.0, now()).is_null(), "{kind}");
+        }
+    }
+
+    #[test]
     fn prop_target_and_drawdown_static_vs_trailing() {
         let conn = conn();
         let now = Utc.with_ymd_and_hms(2026, 11, 25, 12, 0, 0).unwrap();
@@ -843,6 +922,46 @@ mod tests {
     }
 
     #[test]
+    fn news_and_weekend_rules_count_the_phase() {
+        let conn = conn();
+        let now = Utc.with_ymd_and_hms(2026, 11, 30, 12, 0, 0).unwrap();
+        let id = account(&conn, "1", Some(10_000.0), Some(10.0), Some(5.0), Some(2.0), "static", 0);
+        let insert = |ticket: i64, open: DateTime<Utc>, close: Option<DateTime<Utc>>, status: &str| {
+            conn.execute(
+                "INSERT INTO trades (id, account_id, source, leg, symbol, instrument, direction, status, volume,
+                    open_time, close_time, entry_price, commission, swap, gross_pnl, net_pnl, created_at, updated_at)
+                 VALUES (?1, ?2, 'mt5', 0, 'EURUSD', 'EURUSD', 'long', ?3, 1, ?4, ?5, 1, 0, 0, 0, 0, ?4, ?4)",
+                rusqlite::params![ticket, id, status, db_dt(&open), close.map(|c| db_dt(&c))],
+            )
+            .unwrap();
+        };
+        // Opened on Friday and still open: held over Saturday.
+        insert(1, now - Duration::days(3), None, "open");
+        // Opened 10 minutes after a high-impact USD event.
+        let event = Utc.with_ymd_and_hms(2026, 11, 25, 13, 30, 0).unwrap();
+        insert(2, event + Duration::minutes(10), Some(event + Duration::hours(1)), "closed");
+        conn.execute(
+            "INSERT INTO news_events (title, country, impact, time, fetched_at) VALUES ('CPI', 'USD', 'High', ?1, ?1)",
+            [db_dt(&event)],
+        )
+        .unwrap();
+
+        patch_account(&conn, id, json!({"news_minutes": 30, "weekend_rule": true}).as_object().unwrap()).unwrap();
+        let a = get_account(&conn, id).unwrap().unwrap();
+        let m = prop_metrics(&conn, &a, 10_000.0, now);
+        assert_eq!(m["news_violations"], 1);
+        assert_eq!(m["news_ok"], false);
+        assert_eq!(m["weekend_violations"], 1);
+        assert_eq!(m["weekend_ok"], false);
+
+        patch_account(&conn, id, json!({"news_minutes": null, "weekend_rule": false}).as_object().unwrap()).unwrap();
+        let a = get_account(&conn, id).unwrap().unwrap();
+        let m = prop_metrics(&conn, &a, 10_000.0, now);
+        assert!(m["news_violations"].is_null());
+        assert!(m["weekend_violations"].is_null());
+    }
+
+    #[test]
     fn payout_and_attempt_roi_use_the_split_and_the_fee() {
         let conn = conn();
         let now = Utc.with_ymd_and_hms(2026, 11, 25, 12, 0, 0).unwrap();
@@ -862,6 +981,30 @@ mod tests {
         let m = prop_metrics(&conn, &a, 9_500.0, now);
         assert_eq!(m["payout"], 0.0);
         assert_eq!(m["attempt_roi"], -1.0);
+    }
+
+    #[test]
+    fn open_positions_are_counted_against_the_limit() {
+        let conn = conn();
+        let id = account(&conn, "1", Some(10_000.0), Some(10.0), Some(5.0), Some(2.0), "static", 0);
+        for (ticket, status) in [(1, "open"), (2, "open"), (3, "closed")] {
+            conn.execute(
+                "INSERT INTO trades (id, account_id, source, leg, symbol, instrument, direction, status, volume,
+                    open_time, entry_price, commission, swap, gross_pnl, net_pnl, created_at, updated_at)
+                 VALUES (?1, ?2, 'mt5', 0, 'X', 'X', 'long', ?3, 1, datetime('now'), 1, 0, 0, 0, 0, datetime('now'), datetime('now'))",
+                rusqlite::params![ticket, id, status],
+            )
+            .unwrap();
+        }
+        patch_account(&conn, id, json!({"max_positions": 2}).as_object().unwrap()).unwrap();
+        let a = get_account(&conn, id).unwrap().unwrap();
+        let m = prop_metrics(&conn, &a, 10_000.0, now());
+        assert_eq!(m["open_positions"], 2);
+        assert_eq!(m["positions_ok"], true);
+
+        patch_account(&conn, id, json!({"max_positions": 1}).as_object().unwrap()).unwrap();
+        let a = get_account(&conn, id).unwrap().unwrap();
+        assert_eq!(prop_metrics(&conn, &a, 10_000.0, now())["positions_ok"], false);
     }
 
     #[test]

@@ -17,6 +17,41 @@ pub type Conn = Connection;
 
 const SCHEMA: &str = include_str!("schema.sql");
 
+/// Each entry takes the database one version forward; append a new one when
+/// `schema.sql` gains a column and never edit an applied entry. Old journals
+/// replay the entries they have not seen yet, keyed by `PRAGMA user_version`.
+const MIGRATIONS: &[&[(&str, &str, &str)]] = &[
+    &[
+        ("trades", "risk_sl", "FLOAT"),
+        ("trades", "sl_source", "VARCHAR(8)"),
+        ("trades", "sl_delay_seconds", "INTEGER"),
+        ("accounts", "kind", "VARCHAR(16)"),
+        ("accounts", "hidden_at", "DATETIME"),
+        ("accounts", "archived_at", "DATETIME"),
+        ("accounts", "challenge", "VARCHAR(64)"),
+        ("accounts", "initial_balance", "FLOAT"),
+        ("accounts", "target_pct", "FLOAT"),
+        ("accounts", "max_dd_pct", "FLOAT"),
+        ("accounts", "daily_dd_pct", "FLOAT"),
+        ("accounts", "dd_mode", "VARCHAR(8)"),
+        ("accounts", "consistency_pct", "FLOAT"),
+        ("accounts", "min_days", "INTEGER"),
+        ("accounts", "phase_started_at", "DATETIME"),
+        ("accounts", "profit_split_pct", "FLOAT"),
+        ("accounts", "challenge_cost", "FLOAT"),
+        ("accounts", "max_positions", "INTEGER"),
+    ],
+    &[("accounts", "news_minutes", "INTEGER"), ("accounts", "weekend_rule", "BOOLEAN")],
+    &[
+        ("news_events", "forecast", "VARCHAR(32)"),
+        ("news_events", "previous", "VARCHAR(32)"),
+        ("news_events", "notified_at", "DATETIME"),
+    ],
+    &[("news_events", "actual", "VARCHAR(32)"), ("news_events", "details", "TEXT")],
+];
+
+const SCHEMA_VERSION: i32 = MIGRATIONS.len() as i32;
+
 /// Journal mode picked once per process by `init` after probing the filesystem.
 static JOURNAL_MODE: OnceLock<&'static str> = OnceLock::new();
 
@@ -85,7 +120,28 @@ pub fn open(cfg: &Config) -> Result<Conn> {
         )?;
     }
     conn.execute_batch("PRAGMA foreign_keys=ON;")?;
+    register_functions(&conn)?;
     Ok(conn)
+}
+
+/// SQLite has no timezone database, so the weekday/hour filter asks Rust to
+/// convert a stored UTC timestamp into the display timezone.
+pub(crate) fn register_functions(conn: &Connection) -> rusqlite::Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    conn.create_scalar_function(
+        "tj_local",
+        2,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            let ts: String = ctx.get(0)?;
+            let name: String = ctx.get(1)?;
+            let (Some(dt), Ok(tz)) = (crate::util::parse_dt(&ts), name.parse::<chrono_tz::Tz>())
+            else {
+                return Ok(None);
+            };
+            Ok(Some(dt.with_timezone(&tz).format("%Y-%m-%d %H:%M:%S").to_string()))
+        },
+    )
 }
 
 /// WAL needs shared memory and byte-range locks; shared folders (Windows
@@ -106,8 +162,18 @@ pub fn init(cfg: &Config) -> Result<()> {
     let probe = cfg.data_dir.join("tj-wal-probe.db");
     JOURNAL_MODE.get_or_init(|| if wal_works(&probe) { "WAL" } else { "DELETE" });
     let conn = open(cfg)?;
+    // An existing journal is copied before its shape changes; a fresh database
+    // has nothing to lose.
+    if user_version(&conn)? < SCHEMA_VERSION && table_exists(&conn, "trades")? {
+        if let Err(err) = backup_before_migration(&conn, cfg) {
+            tracing::warn!("pre-migration backup failed: {err:#}");
+        }
+    }
     conn.execute_batch(SCHEMA)?;
     migrate(&conn)?;
+    crate::settings::migrate_legacy_sessions(&conn)?;
+    // Overlap is no longer a session: those hours now open with New York.
+    conn.execute("UPDATE trades SET session = 'New York' WHERE session = 'Overlap'", [])?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS alembic_version (
             version_num VARCHAR(32) NOT NULL,
@@ -195,30 +261,42 @@ fn has_column(conn: &Conn, table: &str, column: &str) -> Result<bool> {
     Ok(false)
 }
 
-/// Bring an Alembic-0001 database up to the current shape.
+fn user_version(conn: &Conn) -> Result<i32> {
+    Ok(conn.query_row("PRAGMA user_version", [], |row| row.get(0))?)
+}
+
+fn table_exists(conn: &Conn, table: &str) -> Result<bool> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        [table],
+        |row| row.get(0),
+    )?;
+    Ok(count > 0)
+}
+
+fn backup_before_migration(conn: &Conn, cfg: &Config) -> Result<PathBuf> {
+    let dir = cfg.data_dir.join("backups");
+    std::fs::create_dir_all(&dir)?;
+    let name = format!(
+        "journal-before-v{SCHEMA_VERSION}-{}.db",
+        Local::now().format("%Y-%m-%d-%H%M%S")
+    );
+    let path = backup_into(conn, &dir, &name)?;
+    prune_backups(&dir, BACKUPS_KEPT)?;
+    Ok(path)
+}
+
+/// Bring an Alembic-0001 database up to the current shape, one version at a
+/// time. The column checks stay because Alembic databases never recorded a
+/// version and may already have some of the columns.
 fn migrate(conn: &Conn) -> Result<()> {
-    for (table, column, kind) in [
-        ("trades", "risk_sl", "FLOAT"),
-        ("trades", "sl_source", "VARCHAR(8)"),
-        ("trades", "sl_delay_seconds", "INTEGER"),
-        ("accounts", "kind", "VARCHAR(16)"),
-        ("accounts", "hidden_at", "DATETIME"),
-        ("accounts", "archived_at", "DATETIME"),
-        ("accounts", "challenge", "VARCHAR(64)"),
-        ("accounts", "initial_balance", "FLOAT"),
-        ("accounts", "target_pct", "FLOAT"),
-        ("accounts", "max_dd_pct", "FLOAT"),
-        ("accounts", "daily_dd_pct", "FLOAT"),
-        ("accounts", "dd_mode", "VARCHAR(8)"),
-        ("accounts", "consistency_pct", "FLOAT"),
-        ("accounts", "min_days", "INTEGER"),
-        ("accounts", "phase_started_at", "DATETIME"),
-        ("accounts", "profit_split_pct", "FLOAT"),
-        ("accounts", "challenge_cost", "FLOAT"),
-    ] {
-        if !has_column(conn, table, column)? {
-            conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))?;
+    for (version, steps) in MIGRATIONS.iter().enumerate().skip(user_version(conn)? as usize) {
+        for &(table, column, kind) in steps.iter() {
+            if !has_column(conn, table, column)? {
+                conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {kind}"))?;
+            }
         }
+        conn.pragma_update(None, "user_version", (version + 1) as i64)?;
     }
     Ok(())
 }
@@ -270,6 +348,7 @@ mod tests {
 
     fn temp_cfg(tag: &str) -> Config {
         let dir = std::env::temp_dir().join(format!("tj-db-{tag}-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).unwrap();
         Config {
             data_dir: dir,
@@ -353,6 +432,49 @@ mod tests {
         assert_eq!(left.len(), 2);
         assert!(!left.contains(&"journal-2000-01-01.db".to_string()));
 
+        std::fs::remove_dir_all(&cfg.data_dir).ok();
+    }
+
+    fn pre_migration_backups(cfg: &Config) -> usize {
+        std::fs::read_dir(cfg.data_dir.join("backups"))
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with("journal-before-v"))
+            .count()
+    }
+
+    #[test]
+    fn a_fresh_database_records_the_schema_version_without_a_backup() {
+        let cfg = temp_cfg("fresh-version");
+        init(&cfg).unwrap();
+        let conn = open(&cfg).unwrap();
+        assert_eq!(user_version(&conn).unwrap(), SCHEMA_VERSION);
+        drop(conn);
+        assert_eq!(pre_migration_backups(&cfg), 0);
+        std::fs::remove_dir_all(&cfg.data_dir).ok();
+    }
+
+    #[test]
+    fn an_old_database_is_backed_up_once_and_migrated() {
+        let cfg = temp_cfg("migrate");
+        std::fs::create_dir_all(&cfg.data_dir).unwrap();
+        {
+            let conn = Connection::open(cfg.db_path()).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            // A journal from before the column existed, with no recorded version.
+            conn.execute_batch("ALTER TABLE accounts DROP COLUMN max_positions;").unwrap();
+        }
+
+        init(&cfg).unwrap();
+        let conn = open(&cfg).unwrap();
+        assert_eq!(user_version(&conn).unwrap(), SCHEMA_VERSION);
+        assert!(has_column(&conn, "accounts", "max_positions").unwrap());
+        drop(conn);
+        assert_eq!(pre_migration_backups(&cfg), 1);
+
+        // Already current: no second copy of the same journal.
+        init(&cfg).unwrap();
+        assert_eq!(pre_migration_backups(&cfg), 1);
         std::fs::remove_dir_all(&cfg.data_dir).ok();
     }
 }

@@ -1,6 +1,6 @@
 //! Querying, serialising and manually logging trades.
 
-use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Timelike, Utc};
+use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
 use chrono_tz::Tz;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, OptionalExtension};
@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use crate::analytics::{rows_from_trades, TradeRow};
 use crate::instruments::canonical_symbol;
 use crate::model::{Journal, Symbol, Trade, TRADE_SELECT};
-use crate::settings::{get_setting, session_for_hour};
+use crate::settings::{get_setting, session_for_time};
 use crate::util::{db_dt, iso, local_midnight, local_to_utc, now, parse_dt, round_n};
 
 pub fn get_tz(conn: &Connection) -> Tz {
@@ -65,12 +65,30 @@ pub struct TradeFilter {
     pub mistake: Option<String>,
     pub source: Option<String>,
     pub session: Option<String>,
-    pub account_id: Option<i64>,
+    pub weekday: Option<u32>,
+    pub hour: Option<u32>,
+    pub account_ids: Option<Vec<i64>>,
     pub search: Option<String>,
 }
 
 fn text(value: impl Into<String>) -> SqlValue {
     SqlValue::Text(value.into())
+}
+
+/// `AND <col> IN (...)` for an account scope. `None` means every account; an
+/// empty scope matches none, so a stale selection never falls back to all.
+pub fn account_clause(col: &str, ids: Option<&[i64]>) -> (String, Vec<SqlValue>) {
+    match ids {
+        None => (String::new(), Vec::new()),
+        Some([]) => (" AND 0".to_string(), Vec::new()),
+        Some(ids) => {
+            let marks = vec!["?"; ids.len()].join(", ");
+            (
+                format!(" AND {col} IN ({marks})"),
+                ids.iter().map(|id| SqlValue::Integer(*id)).collect(),
+            )
+        }
+    }
 }
 
 fn where_clause(f: &TradeFilter, tz: Tz) -> Result<(String, Vec<SqlValue>), String> {
@@ -111,8 +129,21 @@ fn where_clause(f: &TradeFilter, tz: Tz) -> Result<(String, Vec<SqlValue>), Stri
     if let Some(session) = f.session.as_deref().filter(|s| !s.is_empty()) {
         push!("t.session = ?", text(session));
     }
-    if let Some(account_id) = f.account_id {
-        push!("t.account_id = ?", SqlValue::Integer(account_id));
+    if let Some(weekday) = f.weekday {
+        // %w is Sunday=0; the journal counts Monday=0 like the heatmap.
+        clauses.push("(CAST(strftime('%w', tj_local(t.open_time, ?)) AS INTEGER) + 6) % 7 = ?".into());
+        params.push(text(tz.name()));
+        params.push(SqlValue::Integer(i64::from(weekday)));
+    }
+    if let Some(hour) = f.hour {
+        clauses.push("CAST(strftime('%H', tj_local(t.open_time, ?)) AS INTEGER) = ?".into());
+        params.push(text(tz.name()));
+        params.push(SqlValue::Integer(i64::from(hour)));
+    }
+    if let Some(ids) = f.account_ids.as_deref() {
+        let (clause, values) = account_clause("t.account_id", Some(ids));
+        clauses.push(clause.trim_start_matches(" AND ").to_string());
+        params.extend(values);
     }
     if let Some(setup) = f.setup.as_deref().filter(|s| !s.is_empty()) {
         push!("LOWER(j.setup) = ?", text(setup.to_lowercase()));
@@ -258,14 +289,14 @@ pub fn trade_to_dict(conn: &Connection, t: &Trade, tz: Tz, detail: bool) -> Resu
                 .collect(),
         );
         let account = conn
-            .query_row("SELECT name, currency FROM accounts WHERE id = ?1", [t.account_id], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            .query_row("SELECT name, currency, login FROM accounts WHERE id = ?1", [t.account_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))
             })
             .optional()
             .ok()
             .flatten();
         d["account"] = match account {
-            Some((name, currency)) => json!({"id": t.account_id, "name": name, "currency": currency}),
+            Some((name, currency, login)) => json!({"id": t.account_id, "name": name, "currency": currency, "login": login}),
             None => Value::Null,
         };
         d["deals"] = Value::Array(match t.position_id {
@@ -454,7 +485,7 @@ fn manual_fields(conn: &Connection, input: &ManualTrade) -> Result<ManualFields,
     } else {
         None
     };
-    let session = session_for_hour(opened_at.hour(), &get_setting(conn, "sessions"));
+    let session = session_for_time(&opened_at, &get_setting(conn, "sessions"));
     Ok(ManualFields {
         instrument,
         side,
@@ -628,5 +659,72 @@ mod tests {
         let id = conn.last_insert_rowid();
         let err = update_manual_trade(&conn, id, &input(5.0)).unwrap_err();
         assert!(err.contains("can't be edited"), "{err}");
+    }
+
+    #[test]
+    fn weekday_and_hour_filter_in_the_display_timezone() {
+        let conn = conn();
+        crate::db::register_functions(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('display_timezone', '\"Europe/Berlin\"')",
+            [],
+        )
+        .unwrap();
+        let account = crate::db::manual_account(&conn).unwrap();
+        // January in Berlin is UTC+1: 08:30 UTC is 09:30 local.
+        for open in [
+            "2026-01-05 08:30:00", // Monday 09:30
+            "2026-01-06 08:30:00", // Tuesday 09:30
+            "2026-01-05 12:00:00", // Monday 13:00
+        ] {
+            conn.execute(
+                "INSERT INTO trades (account_id, source, leg, symbol, instrument, direction, status, volume,
+                    open_time, entry_price, commission, swap, gross_pnl, net_pnl, created_at, updated_at)
+                 VALUES (?1, 'mt5', 0, 'EURUSD', 'EURUSD', 'long', 'closed', 1, ?2, 1, 0, 0, 0, 0, ?2, ?2)",
+                rusqlite::params![account, open],
+            )
+            .unwrap();
+        }
+        let count = |weekday: Option<u32>, hour: Option<u32>| {
+            let f = TradeFilter { weekday, hour, ..Default::default() };
+            query_trades(&conn, &f, "time", None, 0).unwrap().1
+        };
+        assert_eq!(count(Some(0), Some(9)), 1, "Monday 09:00 local only");
+        assert_eq!(count(Some(1), Some(9)), 1, "Tuesday 09:00 local only");
+        assert_eq!(count(Some(0), Some(13)), 1, "Monday 13:00 local only");
+        assert_eq!(count(Some(0), None), 2);
+        assert_eq!(count(None, Some(9)), 2);
+        assert_eq!(count(None, None), 3);
+    }
+
+    #[test]
+    fn an_account_group_scope_matches_every_account_in_it() {
+        let conn = conn();
+        let a = crate::db::manual_account(&conn).unwrap();
+        let b = conn
+            .execute(
+                "INSERT INTO accounts (source, login, server, name, currency, utc_offset_sec, created_at)
+                 VALUES ('mt5', '2', 'S', 'Two', 'USD', 0, ?1)",
+                [db_dt(&now())],
+            )
+            .map(|_| conn.last_insert_rowid())
+            .unwrap();
+        for account in [a, b] {
+            conn.execute(
+                "INSERT INTO trades (account_id, source, leg, symbol, instrument, direction, status, volume,
+                    open_time, entry_price, commission, swap, gross_pnl, net_pnl, created_at, updated_at)
+                 VALUES (?1, 'mt5', 0, 'EURUSD', 'EURUSD', 'long', 'closed', 1, ?2, 1, 0, 0, 0, 0, ?2, ?2)",
+                rusqlite::params![account, "2026-01-05 10:00:00"],
+            )
+            .unwrap();
+        }
+        let count = |ids: Option<Vec<i64>>| {
+            let f = TradeFilter { account_ids: ids, ..Default::default() };
+            query_trades(&conn, &f, "time", None, 0).unwrap().1
+        };
+        assert_eq!(count(Some(vec![a, b])), 2);
+        assert_eq!(count(Some(vec![a])), 1);
+        assert_eq!(count(Some(vec![])), 0, "an empty scope matches nothing");
+        assert_eq!(count(None), 2);
     }
 }

@@ -10,6 +10,9 @@ import type {
   InstrumentDetail,
   Journal,
   McpConfig,
+  MonteCarlo,
+  NewsFeed,
+  Prefs,
   Report,
   ReportListItem,
   Settings,
@@ -32,10 +35,13 @@ function qs(params?: Params): string {
   return s ? `?${s}` : ''
 }
 
-async function request<T>(method: string, path: string, body?: unknown, params?: Params): Promise<T> {
-  const init: RequestInit = { method, headers: {} }
+async function request<T>(method: string, path: string, body?: unknown, params?: Params, keepalive = false): Promise<T> {
+  const init: RequestInit = { method, headers: {}, keepalive }
   if (body instanceof FormData) {
     init.body = body
+  } else if (body instanceof Blob) {
+    init.body = body
+    init.headers = { 'Content-Type': body.type || 'application/octet-stream' }
   } else if (body !== undefined) {
     init.body = JSON.stringify(body)
     init.headers = { 'Content-Type': 'application/json' }
@@ -71,9 +77,12 @@ export const api = {
   installEa: () =>
     request<{ installed: { terminal: string; file: string; compile: string | null }[] }>('POST', '/ea/install'),
   dashboard: (p: Params) => get<Dashboard>('/dashboard', p),
+  news: () => get<NewsFeed>('/news'),
+  refreshNews: () => request<NewsFeed>('POST', '/news/refresh'),
   trades: (p: Params) => get<{ total: number; items: Trade[] }>('/trades', p),
   trade: (id: number) => get<TradeDetail>(`/trades/${id}`),
-  patchJournal: (id: number, body: Partial<Journal>) => request<TradeDetail>('PATCH', `/trades/${id}/journal`, body),
+  patchJournal: (id: number, body: Partial<Journal>, keepalive = false) =>
+    request<TradeDetail>('PATCH', `/trades/${id}/journal`, body, undefined, keepalive),
   createTrade: (body: Record<string, unknown>) =>
     request<{ trade: Trade; warnings: string[] }>('POST', '/trades', body),
   deleteTrade: (id: number) => request<{ deleted: number }>('DELETE', `/trades/${id}`),
@@ -86,6 +95,7 @@ export const api = {
     return request<{ id: number; url: string }>('POST', `/trades/${id}/screenshots`, fd)
   },
   deleteScreenshot: (id: number) => request<{ deleted: number }>('DELETE', `/screenshots/${id}`),
+  saveSnapshot: (blob: Blob, name: string) => request<{ path: string }>('POST', '/snapshot', blob, { name }),
   calendar: (month: string, params?: Params) => get<CalendarMonth>('/calendar', { month, ...params }),
   day: (date: string, params?: Params) => get<DayDetail>(`/day/${date}`, params),
   putDayNote: (date: string, body: Partial<DayNote>) => request<DayNote>('PUT', `/day-notes/${date}`, body),
@@ -93,11 +103,21 @@ export const api = {
   instrument: (symbol: string, p: Params) => get<InstrumentDetail>(`/instruments/${encodeURIComponent(symbol)}`, p),
   insights: (p: Params) => get<Insight[]>('/insights', p),
   behavior: (p: Params) => get<Flag[]>('/behavior', p),
+  montecarlo: (p: Params) => get<MonteCarlo>('/montecarlo', p),
   reports: (symbol?: string) => get<ReportListItem[]>('/ai-reports', { symbol }),
   report: (id: number) => get<Report>(`/ai-reports/${id}`),
   deleteReport: (id: number) => request<{ deleted: number }>('DELETE', `/ai-reports/${id}`),
   settings: () => get<Settings>('/settings'),
   patchSettings: (body: Partial<Settings>) => request<Settings>('PATCH', '/settings', body),
+  prefs: () => get<Prefs>('/prefs'),
+  patchPrefs: (
+    body: Partial<
+      Pick<
+        Prefs,
+        'period' | 'account_id' | 'account_group' | 'collapsed_groups' | 'chart_tf' | 'chart_position' | 'chart_details' | 'chart_private' | 'chart_planned_tp' | 'language' | 'montecarlo_risk' | 'news_range' | 'news_impacts' | 'news_currency' | 'news_currencies'
+      >
+    >,
+  ) => request<Prefs>('PATCH', '/prefs', body),
   timezones: () => get<string[]>('/timezones'),
   tags: () => get<Tags>('/tags'),
   putTags: (category: string, names: string[]) => request<string[]>('PUT', `/tags/${category}`, names),

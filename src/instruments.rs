@@ -91,6 +91,34 @@ pub fn server_ms_to_utc(server_ms: i64, current_offset_sec: i64, mode: &str) -> 
     (naive - Duration::seconds(current_offset_sec)).and_utc()
 }
 
+/// Currencies whose news moves this instrument: the base and profit
+/// currencies reported by the EA, or the two halves of a six-letter pair.
+///
+/// shortcut: indices, metals and commodities without a symbols row fall back to USD; add a map if a non-USD index must match its own news.
+pub fn news_currencies(symbol: &str, base: Option<&str>, profit: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for code in [base, profit].into_iter().flatten() {
+        let code = code.trim().to_uppercase();
+        if CURRENCIES.contains(&code.as_str()) && !out.contains(&code) {
+            out.push(code);
+        }
+    }
+    if out.is_empty() {
+        let s = canonical_symbol(symbol);
+        if s.len() >= 6 && s.is_ascii() {
+            for code in [&s[..3], &s[3..6]] {
+                if CURRENCIES.contains(&code) && !out.iter().any(|c| c == code) {
+                    out.push(code.to_string());
+                }
+            }
+        }
+    }
+    if out.is_empty() && asset_class(symbol, None) != "other" {
+        out.push("USD".into());
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,5 +141,14 @@ mod tests {
         assert_eq!(asset_class("US500", None), "indices");
         assert_eq!(asset_class("WTI", None), "commodities");
         assert_eq!(asset_class("FOO", None), "other");
+    }
+
+    #[test]
+    fn news_currencies_follow_the_instrument() {
+        assert_eq!(news_currencies("EURUSD", Some("EUR"), Some("USD")), ["EUR", "USD"]);
+        assert_eq!(news_currencies("EURJPY.m", None, None), ["EUR", "JPY"]);
+        assert_eq!(news_currencies("XAUUSD", Some("XAU"), Some("USD")), ["USD"]);
+        assert_eq!(news_currencies("NAS100", None, None), ["USD"]);
+        assert!(news_currencies("FOO", None, None).is_empty());
     }
 }

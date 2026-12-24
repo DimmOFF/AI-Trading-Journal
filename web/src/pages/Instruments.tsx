@@ -5,16 +5,18 @@ import { Empty, ErrorBox, InsightRow, PageHeader, PeriodPicker, Pnl, Spinner, Ve
 import { api } from '../lib/api'
 import { useAccount } from '../lib/account'
 import { compactMoney, pct, ratio, rMult } from '../lib/format'
+import { useT } from '../lib/i18n'
 import { usePeriod } from '../lib/period'
 import type { Group } from '../lib/types'
 
 function SessionStrip({ sessions }: { sessions: Group[] }) {
+  const { t: tr } = useT()
   const max = Math.max(...sessions.map((s) => Math.abs(s.net_pnl)), 1)
   return (
     <div className="space-y-1">
       {sessions.map((s) => (
         <div key={s.key} className="flex items-center gap-2 text-xs">
-          <span className="w-16 shrink-0 text-muted">{s.key}</span>
+          <span className="w-16 shrink-0 text-muted">{tr(s.key)}</span>
           <div className="relative h-1.5 flex-1 rounded-full bg-surface-3" aria-hidden>
             <div className="absolute top-0 left-1/2 h-full w-px bg-baseline" />
             <div
@@ -30,25 +32,26 @@ function SessionStrip({ sessions }: { sessions: Group[] }) {
 }
 
 export function InstrumentsPage() {
+  const { t: tr } = useT()
   const { params, label } = usePeriod()
   const { params: accountParams } = useAccount()
   const query = { ...params, ...accountParams }
   const { data, isLoading, error } = useQuery({ queryKey: ['instruments', query], queryFn: () => api.instruments(query) })
   return (
     <>
-      <PageHeader title="Instruments" sub={`What works and what leaks money, per instrument · ${label}`}>
+      <PageHeader title={tr('Instruments')} sub={tr('What works and what leaks money, per instrument · {period}', { period: label })}>
         <PeriodPicker />
       </PageHeader>
       {isLoading && <Spinner />}
       {error && <ErrorBox error={error} />}
-      {data && data.length === 0 && <Empty title="No closed trades in this period" />}
+      {data && data.length === 0 && <Empty title={tr('No closed trades in this period')} />}
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         {data?.map((i) => (
           <Link key={i.instrument} to={`/instruments/${i.instrument}`} className="block rounded-2xl border border-border bg-gradient-to-b from-surface-2/70 to-surface p-5 shadow-[inset_0_1px_0_0_rgb(255_255_255/0.04)] transition hover:-translate-y-0.5 hover:border-accent/40 hover:shadow-lg hover:shadow-black/30">
             <div className="flex items-start justify-between gap-2">
               <div>
                 <div className="text-lg font-semibold">{i.instrument}</div>
-                <div className="text-xs text-muted">{i.stats.trades} trades</div>
+                <div className="text-xs text-muted">{tr('{n} trades', { n: i.stats.trades })}</div>
               </div>
               <div className="text-right">
                 <Pnl value={i.stats.net_pnl} className="text-lg font-semibold" />
@@ -59,10 +62,10 @@ export function InstrumentsPage() {
             </div>
             <dl className="mt-3 grid grid-cols-4 gap-2 text-center">
               {[
-                ['Win rate', pct(i.stats.win_rate)],
-                ['PF', ratio(i.stats.profit_factor)],
-                ['Expect.', compactMoney(i.stats.expectancy ?? 0)],
-                ['Avg R', rMult(i.stats.avg_r)],
+                [tr('Win rate'), pct(i.stats.win_rate)],
+                [tr('PF'), ratio(i.stats.profit_factor)],
+                [tr('Expect.'), compactMoney(i.stats.expectancy ?? 0)],
+                [tr('Avg R'), rMult(i.stats.avg_r)],
               ].map(([k, v]) => (
                 <div key={k} className="rounded-xl bg-surface-3/50 py-2 ring-1 ring-white/[0.04]">
                   <dt className="text-[10px] text-muted uppercase">{k}</dt>
@@ -80,7 +83,10 @@ export function InstrumentsPage() {
             </ul>
             {i.flags.length > 0 && (
               <div className="mt-2 flex items-center gap-1.5 text-xs text-warn">
-                <AlertTriangle size={12} aria-hidden /> {i.flags.length} red flag{i.flags.length > 1 && 's'}: {i.flags[0].title}
+                <AlertTriangle size={12} aria-hidden />{' '}
+                {i.flags.length > 1
+                  ? tr('{n} red flags: {title}', { n: i.flags.length, title: i.flags[0].title })
+                  : tr('1 red flag: {title}', { title: i.flags[0].title })}
               </div>
             )}
           </Link>
